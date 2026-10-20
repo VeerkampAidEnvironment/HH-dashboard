@@ -409,6 +409,7 @@ def field_app_version(root: Path) -> str:
     digest = hashlib.sha256()
     for name in (
         "app.py", "followup_survey.py", "templates/base.html", "templates/field_app.html",
+        "templates/field_recovery.html", "static/js/field-recovery.js",
         "static/css/app.css", "static/js/app.js", "static/js/field-app.js",
         "static/js/field-updates.js", "static/js/field-service-worker.js",
         "static/js/field-scoring.js",
@@ -2150,6 +2151,16 @@ def create_app(test_config=None):
                 "environment": "test" if session.get("test_environment") else "live",
             },
         )
+
+    @app.get("/field-recovery/")
+    def field_recovery():
+        # This page sits outside the normal app's worker scope. Even an older
+        # installed shell cannot substitute the app that uploads automatically.
+        response = make_response(render_template(
+            "field_recovery.html", asset_version=app.config["FIELD_APP_VERSION"],
+        ))
+        response.headers["Cache-Control"] = "no-store"
+        return response
 
     @app.get("/field-app/manifest.webmanifest")
     def field_app_manifest():

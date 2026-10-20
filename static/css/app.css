@@ -74,7 +74,7 @@
 .field-home-saved { margin-bottom: 24px; scroll-margin-top: 90px; }
 .field-visit-active .topbar, .field-visit-active .footer,
 .field-visit-active .field-test-launch, .field-visit-active .field-hero,
-.field-visit-active .field-update, .field-visit-active .field-prepare,
+.field-visit-active .field-update, .field-visit-active .field-prepare, .field-visit-active .field-recovery,
 .field-visit-active .field-summary-grid, .field-visit-active .field-tabs,
 .field-visit-active .field-transfer-summary, .field-visit-active .field-pane-heading,
 .field-visit-active .field-result-picker, .field-visit-active [data-farmer-list],
@@ -120,6 +120,19 @@ body.field-visit-active .page-shell { width: min(100%, 1050px); margin: 0 auto; 
 .field-alert-success { border-color: #b5d8aa; background: #f1faed; color: #35642f; }
 .field-alert-warning { border-color: #e8ce75; background: #fff8df; color: #6a5310; }
 .field-alert-error { border-color: #e2aaa3; background: #fff1ef; color: #963329; }
+.field-recovery { display: flex; align-items: center; justify-content: space-between; gap: 24px; border-color: #c7dfe1; background: #f4fbfb; }
+.field-recovery h2, .field-recovery p { margin: 0; }
+.field-recovery h2 { font-size: 20px; }
+.field-recovery p:not(.eyebrow) { margin-top: 4px; color: var(--ae-darkblue); font-weight: 750; }
+.field-recovery small { display: block; max-width: 760px; margin-top: 5px; color: var(--muted); }
+.field-recovery .button { flex: none; }
+.field-recovery-page { width: min(100% - 32px, 900px); margin: 32px auto; }
+.field-recovery-page h1 { margin-bottom: 12px; }
+.field-recovery-page .field-alert { position: static; }
+.field-recovery-page .field-recovery-status { font-weight: 750; }
+.field-recovery-page [data-state="error"] { color: #963329; }
+.field-recovery-page .field-recovery-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 18px; }
+.field-recovery-page small { display: block; margin-top: 10px; color: var(--muted); }
 .field-prepare { margin-bottom: 20px; padding: 20px 22px; display: flex; align-items: end; justify-content: space-between; gap: 28px; }
 .field-prepare h2 { margin: 0 0 5px; font-size: 21px; }
 .field-prepare p:not(.eyebrow) { max-width: 670px; margin: 0; color: var(--muted); }
@@ -318,6 +331,7 @@ body.field-visit-active .page-shell { width: min(100%, 1050px); margin: 0 auto; 
 @media (max-width: 760px) {
   .duplicate-survivor-choice, .duplicate-conflicts { grid-template-columns: 1fr; }
   .field-hero { min-height: 230px; padding: 24px; align-items: start; flex-direction: column; }
+  .field-recovery { align-items: stretch; flex-direction: column; }
   .field-hero-actions { width: 100%; min-width: 0; grid-template-columns: 1fr 1fr; }
   .field-prepare { align-items: stretch; flex-direction: column; gap: 18px; }
   .field-prepare-controls { min-width: 0; }

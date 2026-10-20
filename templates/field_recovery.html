@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Tablet recovery - ARFSA</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css', v=asset_version) }}">
+</head>
+<body>
+  <main class="field-app field-recovery-page" data-field-recovery>
+    <p class="eyebrow">Tablet recovery</p>
+    <h1>Back up saved Field App entries</h1>
+    <p>This page reads the saved entries in this browser for this website. It includes every CBF and both Live and Test modes.</p>
+    <p>Close all other Field App windows before exporting, especially any running an older version. Use the original browser and website address from the tablet.</p>
+    <div class="field-alert field-alert-info" data-recovery-pause role="status">Pausing uploads in this browser…</div>
+    <section class="panel" aria-label="Saved tablet records">
+      <p class="field-recovery-status" data-recovery-status data-state="loading" role="status" aria-live="polite">Reading this browser's saved data…</p>
+      <div class="table-wrap" data-recovery-summary hidden>
+        <table>
+          <thead><tr><th>CBF</th><th>Mode</th><th>Pending submissions</th><th>Saved results</th></tr></thead>
+          <tbody data-recovery-groups></tbody>
+        </table>
+      </div>
+      <small>Pending submissions include the original answers and any saved photos. Saved results contain visit summaries and scores, which may also be present for the same visits. This page does not restore entries already removed from browser storage.</small>
+      <div class="field-recovery-actions">
+        <button class="button button-primary" type="button" data-export-recovery disabled>Export recovery backup</button>
+        <button class="button button-secondary" type="button" data-recovery-retry disabled>Check again</button>
+      </div>
+      <p data-recovery-download role="status" aria-live="polite" hidden></p>
+      <small>The downloaded file contains personal beneficiary information. Keep it private and send it only to the system administrator. Confirm that it is in Downloads before resuming uploads.</small>
+    </section>
+    <button class="button button-secondary" type="button" data-recovery-resume data-app-url="{{ url_for('field_app') }}">Return to Field App and resume uploads</button>
+  </main>
+  <script id="field-recovery-config" type="application/json">{{ {'appVersion': asset_version}|tojson }}</script>
+  <script src="{{ url_for('static', filename='js/field-recovery.js', v=asset_version) }}" defer></script>
+</body>
+</html>

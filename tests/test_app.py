@@ -53,6 +53,25 @@ class ApplicationTest(unittest.TestCase):
         with self.client.session_transaction() as current_session:
             return current_session["csrf_token"]
 
+    def test_followup_photo_limit_for_form_and_offline_uploads(self):
+        import base64
+        from app import prepare_followup_photos
+
+        photo = b"\x89PNG\r\n\x1a\nbest-practice"
+        field = "survey_answer__i4_photos"
+        encoded = {"name": "practice.png", "data": "data:image/png;base64," + base64.b64encode(photo).decode()}
+        for count in (0, 1, 2):
+            for offline in (False, True):
+                with self.subTest(count=count, offline=offline):
+                    data = {} if offline else {field: [(BytesIO(photo), f"practice-{n}.png") for n in range(count)]}
+                    with self.app.test_request_context("/data-entry", method="POST", data=data):
+                        value = json.dumps([encoded] * count) if offline else ""
+                        if count > 1:
+                            with self.assertRaisesRegex(ValueError, "no more than 1 photo"):
+                                prepare_followup_photos(field, value)
+                        else:
+                            self.assertEqual(len(prepare_followup_photos(field, value)), count)
+
     def test_existing_test_database_is_migrated_before_use(self):
         from db import ensure_test_database
 
@@ -389,6 +408,10 @@ class ApplicationTest(unittest.TestCase):
         self.assertIn(b"Programme momentum", response.data)
         self.assertIn(b"First recorded training", response.data)
         self.assertIn(b"New confirmed adoptions", response.data)
+        self.assertIn(b"Adoption confirmed", response.data)
+        self.assertIn(b"Trained, no adoption confirmed", response.data)
+        self.assertIn(b"No training recorded", response.data)
+        self.assertNotIn(b"urgent actions take priority", response.data)
 
         with self.app.app_context():
             from app import build_dashboard_data
@@ -398,6 +421,11 @@ class ApplicationTest(unittest.TestCase):
                 "gender", "age", "cbf", "group", "topic", "date_from", "date_to", "status"
             )}
             data = build_dashboard_data(get_db(), "training", filters)
+            journey = data["status_distribution"]
+            self.assertEqual(sum(item["count"] for item in journey), data["journey_total"])
+            self.assertEqual(journey[0]["count"], data["summary"]["confirmed"])
+            self.assertEqual(journey[1]["count"], data["summary"]["trained"] - data["summary"]["confirmed"])
+            self.assertEqual(data["journey_total"], data["summary"]["total_records"])
             pathways = data["training_pathways"]
             self.assertEqual(len(pathways["topics"]), 8)
             self.assertGreaterEqual(len(pathways["combinations"]), min(12, pathways["total"]))
@@ -1255,9 +1283,8 @@ class ApplicationTest(unittest.TestCase):
             "survey_answer__i2_change": "More harvest / yield",
             "survey_answer__i3_improve": "Nothing - satisfied as is",
             "survey_answer__consent": "yes",
-            "survey_answer__b18_photos": [
+            "survey_answer__i4_photos": [
                 (BytesIO(b"\x89PNG\r\n\x1a\nfirst-photo"), "best-practice.png"),
-                (BytesIO(b"\xff\xd8\xffsecond-photo"), "weak-practice.jpg"),
             ],
         }
         data["survey_answer__i1_training_ranking"] = [
@@ -1314,7 +1341,7 @@ class ApplicationTest(unittest.TestCase):
                 "SELECT answers FROM followup_responses WHERE record_id=? ORDER BY id DESC LIMIT 1",
                 (due["id"],),
             ).fetchone()
-            photos = json.loads(stored_response["answers"])["b18_photos"]["answer"]
+            photos = json.loads(stored_response["answers"])["i4_photos"]["answer"]
             stored_answers = json.loads(stored_response["answers"])
             self.assertEqual(stored_answers["b13_synthetic_fertilizer"]["answer"], 2.5)
             self.assertEqual(stored_answers["b13_unit"]["answer"], "other")
@@ -1338,7 +1365,7 @@ class ApplicationTest(unittest.TestCase):
                 carry_forward_answers_by_record(connection, [due["id"]])[due["id"]],
                 {"b13_synthetic_fertilizer": 2.5, "b13_unit": "other", "b13_unit_other": "Jerrycan"},
             )
-            self.assertEqual([photo["name"] for photo in photos], ["best-practice.png", "weak-practice.jpg"])
+            self.assertEqual([photo["name"] for photo in photos], ["best-practice.png"])
             self.assertTrue(all((self.photo_folder / photo["file"]).exists() for photo in photos))
             response_rows = connection.execute(
                 """SELECT fr.id, fr.topic FROM followup_responses fr

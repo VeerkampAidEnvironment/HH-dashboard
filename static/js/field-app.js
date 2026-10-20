@@ -9,6 +9,7 @@
   const DB_NAME = "arfsa-ae-field-app";
   const DB_VERSION = 3;
   const SYNC_BATCH_SIZE = 5;
+  const RECOVERY_PAUSE_KEY = "arfsa-field-recovery-paused";
   const environment = config.environment || "live";
   let fieldPackage = null;
   let currentCbf = config.assignedCbf || "";
@@ -80,6 +81,11 @@
   const putStored = (store, value) => dbRequest(store, "readwrite", (target) => target.put(value));
   const packageKey = (cbf) => `${environment}::${cbf}`;
   const metaKey = (key) => `${environment}::${key}`;
+
+  const recoveryPaused = () => {
+    try { return localStorage.getItem(RECOVERY_PAUSE_KEY) === "1"; }
+    catch (_) { return false; }
+  };
 
   const alertUser = (message, tone = "info") => {
     const alert = $("[data-field-alert]");
@@ -182,6 +188,9 @@
 
   const refreshCounts = () => {
     const items = currentOutbox();
+    const paused = recoveryPaused();
+    const recoveryNotice = $("[data-recovery-notice]");
+    if (recoveryNotice) recoveryNotice.hidden = !paused;
     $$('[data-summary-pending], [data-pending-badge]').forEach((node) => { node.textContent = items.length; });
     $("[data-summary-pending-label]").textContent = "saved here · server not confirmed";
     const summary = $("[data-transfer-summary]");
@@ -192,7 +201,9 @@
     $("[data-transfer-title]").textContent = items.length
       ? `${items.length} saved ${items.length === 1 ? "entry still needs" : "entries still need"} to reach the server`
       : "No saved entries waiting to send";
-    $("[data-transfer-detail]").textContent = syncing
+    $("[data-transfer-detail]").textContent = paused
+      ? "Uploads are paused in this browser. Open recovery mode to back up saved entries, then explicitly resume uploads."
+      : syncing
       ? "Sending saved entries… Keep the app open until the server confirms them."
       : errors ? `${errors} ${errors === 1 ? "entry needs" : "entries need"} attention. Open Pending to see the server message. Your saved entries are still on this tablet.`
       : failed ? "The last upload was not confirmed. Your entries are saved on this tablet. Check your connection and try Synchronize now."
@@ -200,8 +211,8 @@
       : `For ${currentCbf || "the selected CBF"}${environment === "test" ? " in testing mode" : ""}. Follow-up save receipts remain in Results.`;
     $("[data-transfer-review]").hidden = !items.length;
     $$('[data-sync-now]').forEach((button) => {
-      button.disabled = syncing || !navigator.onLine || !items.length;
-      button.textContent = syncing ? "Sending to server…" : "Synchronize now";
+      button.disabled = paused || syncing || !navigator.onLine || !items.length;
+      button.textContent = paused ? "Uploads paused for recovery" : syncing ? "Sending to server…" : "Synchronize now";
     });
   };
 
@@ -1473,6 +1484,7 @@
   };
 
   const synchronize = async () => {
+    if (recoveryPaused()) { refreshCounts(); return; }
     if (syncing || root.inert) return;
     const syncCbf = currentCbf;
     const pending = currentOutbox();
@@ -1493,6 +1505,7 @@
     try {
       const tabletId = await deviceId();
       for (let offset = 0; offset < pending.length; offset += SYNC_BATCH_SIZE) {
+        if (recoveryPaused()) throw new Error("Uploads paused for recovery.");
         const batch = pending.slice(offset, offset + SYNC_BATCH_SIZE);
         batch.forEach((item) => sendingIds.add(item.id));
         renderResults();
@@ -1515,6 +1528,7 @@
           }
           let batchAccepted = 0;
           for (const result of payload.results) {
+            if (recoveryPaused()) throw new Error("Uploads paused for recovery.");
             const item = batch.find((entry) => entry.id === result.id);
             if (!item || !sendingIds.has(result.id)) throw new Error("The server returned an invalid confirmation. Try Synchronize now again.");
             const localResult = savedResults.find((visit) => visit.id === result.id);
@@ -1570,6 +1584,10 @@
       if (remaining) alertUser(`${accepted} confirmed by server; ${remaining} still to send${rejected ? `, including ${rejected} needing attention` : ""}. Open Pending for details.`, "warning");
       else alertUser(`${accepted} ${accepted === 1 ? "entry" : "entries"} confirmed by server. No saved entries left to send for this CBF.`, "success");
     } catch (error) {
+      if (recoveryPaused()) {
+        alertUser("Uploads are paused for recovery. Open recovery mode to back up the saved entries before resuming.", "info");
+        return;
+      }
       const message = !navigator.onLine ? "Internet was disconnected before upload could be confirmed. Reconnect and try again."
         : error.name === "AbortError" ? "The server did not confirm the upload in time. Try Synchronize now again."
         : error instanceof TypeError ? "Could not reach the server. Check your connection and try Synchronize now again."
@@ -1611,7 +1629,7 @@
     savedResults = await getAllStored("followupResults");
     for (const item of outbox) {
       const existing = savedResults.find((result) => result.id === item.id);
-      if (item.type === "followup" && item.answers && !existing?.outcome) {
+      if (!recoveryPaused() && item.type === "followup" && item.answers && !existing?.outcome) {
         const result = localResultFor(item);
         await putStored("followupResults", result);
         savedResults = savedResults.filter((stored) => stored.id !== item.id);
@@ -1704,6 +1722,9 @@
   });
   window.addEventListener("online", () => { updateConnection(); if (fieldPackage && currentOutbox().length) synchronize(); });
   window.addEventListener("offline", updateConnection);
+  window.addEventListener("storage", (event) => {
+    if (event.key === RECOVERY_PAUSE_KEY || event.key === null) refreshCounts();
+  });
   window.addEventListener("beforeunload", (event) => {
     if (saving || unfinishedForms.size) {
       event.preventDefault();

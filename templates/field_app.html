@@ -49,6 +49,16 @@
     </div>
   </section>
 
+  <section class="field-recovery panel" aria-label="Recover saved tablet data">
+    <div>
+      <p class="eyebrow">Tablet recovery</p>
+      <h2>Recover saved entries</h2>
+      <p data-recovery-notice hidden>Uploads are paused for recovery in this browser.</p>
+      <small>Open recovery mode to inspect and export saved entries for every CBF and both Live and Test modes in this browser. Close other Field App windows first.</small>
+    </div>
+    <a class="button button-secondary" href="{{ url_for('field_recovery') }}">Open recovery mode</a>
+  </section>
+
   <section class="field-prepare panel" data-prepare-panel>
     <div>
       <p class="eyebrow">Prepare this tablet</p>
