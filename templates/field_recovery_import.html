@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Recovery import - ARFSA{% endblock %}
+{% block content %}
+<section data-recovery-import>
+  <div class="page-heading">
+    <div><p class="eyebrow">Administration</p><h1>Import recovered Field App entries</h1>
+    <p class="lead">Choose a tablet recovery JSON file on this computer. Preview its pending entries, then upload them individually to the Live database.</p></div>
+  </div>
+  <section class="panel">
+    <label>Recovery backup<input type="file" accept=".json,application/json" data-import-file></label>
+    <p>Original submission IDs, dates, CBF assignments, answers and photos are preserved. Existing submissions are skipped, and saved result summaries are excluded.</p>
+    <p data-import-file-summary role="status"></p>
+    <button type="button" class="button button-secondary" data-import-preview disabled>Preview against server</button>
+  </section>
+  <div class="field-alert field-alert-info" data-import-status role="status" aria-live="polite">Choose a recovery backup to begin.</div>
+  <section class="panel" data-import-review hidden>
+    <p data-import-summary></p>
+    <div class="table-wrap"><table>
+      <thead><tr><th>CBF</th><th>Beneficiary</th><th>Visit date</th><th>Photos</th><th>Upload size</th><th>Server status</th></tr></thead>
+      <tbody data-import-rows></tbody>
+    </table></div>
+    <p>Review the CBF and beneficiary names before importing. Uploads run one visit per request. Keep this page open until it confirms receipt. A lost connection can be retried using the same backup.</p>
+    <div class="recovery-import-actions">
+      <button type="button" class="button button-primary" data-import-start disabled>Import ready entries</button>
+      <button type="button" class="button button-secondary" data-import-stop hidden>Pause after this entry</button>
+    </div>
+  </section>
+</section>
+<script id="recovery-import-config" type="application/json">{{ {
+  'previewUrl': url_for('field_recovery_preview'),
+  'importUrl': url_for('field_recovery_upload'),
+  'csrfToken': csrf_token(),
+  'testing': session.get('test_environment', false)
+}|tojson }}</script>
+{% endblock %}
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/field-recovery-import.js', v=asset_version) }}" defer></script>
+{% endblock %}

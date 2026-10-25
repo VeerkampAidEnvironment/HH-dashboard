@@ -9,6 +9,7 @@ const APP_SHELL = [
   "/static/css/app.css",
   "/static/js/app.js",
   "/static/js/field-app.js",
+  "/static/js/field-transport.js",
   "/static/js/field-scoring.js",
   "/static/js/field-updates.js",
   "/static/vendor/html2canvas.min.js",

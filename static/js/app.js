@@ -109,6 +109,7 @@ window.arfsaSetupPhotoPicker = (picker) => {
   let errorMessage = "";
   let resized = false;
   let recoveryOnly = false;
+  let draftSelection = null;
   const canEdit = () => !recoveryOnly || Boolean(errorMessage);
   const selectLabel = picker.querySelector(":scope > span");
   const remove = document.createElement("button");
@@ -179,12 +180,23 @@ window.arfsaSetupPhotoPicker = (picker) => {
     errorMessage = "";
     resized = false;
     selectedFiles = [];
+    draftSelection = null;
     synchronizeInput();
     render();
     input.dispatchEvent(new Event("input", { bubbles: true }));
   };
   picker.arfsaPhotoPicker = {
     clear,
+    // Persist the newly chosen original immediately, including while image
+    // preparation is in flight. A process kill must not erase that selection.
+    get draftFiles() { return [...(draftSelection || selectedFiles)]; },
+    restore(files = []) {
+      if (!files.length) return;
+      const transfer = new DataTransfer();
+      files.forEach((file) => transfer.items.add(file));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event("change", { bubbles: true }));
+    },
     get needsRecovery() { return Boolean(errorMessage); },
     setRecoveryOnly() { recoveryOnly = true; render(); },
     showError(message) { errorMessage = message; render(); },
@@ -204,6 +216,7 @@ window.arfsaSetupPhotoPicker = (picker) => {
     const file = input.files?.[0];
     if (!file) { synchronizeInput(); return; }
     const current = ++generation;
+    draftSelection = [file];
     busy = true;
     errorMessage = "";
     // Keep the previous accepted attachment until its replacement is ready.
@@ -215,6 +228,7 @@ window.arfsaSetupPhotoPicker = (picker) => {
         if (current !== generation) return;
         if (!prepared.size || prepared.size > window.ARFSA_MAX_PHOTO_BYTES) throw new Error("The photo is still larger than 8 MB.");
         selectedFiles = [prepared];
+        draftSelection = null;
         resized = prepared !== file;
         synchronizeInput();
       } catch (_error) {
@@ -330,6 +344,7 @@ window.arfsaConfirmPackage = ({ finalPackage = false } = {}) => new Promise((res
 });
 
 window.arfsaSetupHouseholdPicker = (host, candidates, currentCbf, inputName, primaryTopics = []) => {
+  host.dataset.householdInputName = inputName;
   const selected = new Map();
   const people = [...new Map(candidates.map((person) => [String(person.id), person])).values()];
   const groupOf = (person) => String(person.group || "").trim();
@@ -427,6 +442,14 @@ window.arfsaSetupHouseholdPicker = (host, candidates, currentCbf, inputName, pri
     host.dispatchEvent(new Event("change", { bubbles: true }));
   };
   groupSelect.addEventListener("change", render);
+  host.arfsaRestoreHousehold = (ids) => {
+    selected.clear();
+    for (const id of ids) {
+      const person = people.find((item) => String(item.id) === String(id));
+      if (person) selected.set(String(person.id), person);
+    }
+    render();
+  };
   personSelect.addEventListener("change", () => { addButton.disabled = !personSelect.value; });
   addButton.addEventListener("click", () => {
     const person = people.find((item) => String(item.id) === personSelect.value);

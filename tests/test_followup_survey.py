@@ -21,6 +21,7 @@ from followup_survey import (
     question_is_active,
     package_stop_triggers,
     score_survey,
+    score_package_question,
     validate_answers,
 )
 
@@ -71,6 +72,26 @@ def complete_answers(topics):
 
 
 class FollowupSurveyScoringTest(unittest.TestCase):
+    def test_question_metrics_use_package_item_and_critical_rules(self):
+        self.assertEqual(score_package_question("b2_cover", "erosion_water", {"b2_cover": "mulch"}).points, 2)
+        self.assertEqual(score_package_question("b2_1_mulch", "erosion_water", {
+            "b2_cover": "mulch", "b2_1_mulch": "over_50",
+        }).points, 1)
+        self.assertTrue(score_package_question("b5_preparation", "erosion_water", {
+            "b5_preparation": "fully_tilled",
+        }).critical)
+        erosion = score_package_question("b3_features", "erosion_water", {
+            "b3_features": ["rills", "roots"], "b3_1_rills": "deep", "b3_2_roots": "widespread",
+        })
+        self.assertIsNone(erosion.points)
+        self.assertTrue(erosion.critical)
+        self.assertIsNone(score_package_question("b9_previous_crop", "crop_diversification", {
+            "b9_previous_crop": "maize",
+        }).points)
+        answers = {"b9_traces": "identified", "b9_differs": "no"}
+        self.assertEqual(score_package_question("b9_traces", "crop_diversification", answers).points, 1)
+        self.assertEqual(score_package_question("b9_traces", "soil_cover_fertility", answers).points, 2)
+
     def test_critical_rule_audit_matches_the_questionnaire(self):
         critical_questions = {
             rule.get("question") for rule in PACKAGE_STOP_RULES if rule["critical"] and rule.get("question")

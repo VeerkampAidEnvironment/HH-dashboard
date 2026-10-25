@@ -6,7 +6,7 @@
   const config = JSON.parse(document.getElementById("field-recovery-config").textContent);
   const DB_NAME = "arfsa-ae-field-app";
   const PAUSE_KEY = "arfsa-field-recovery-paused";
-  const STORE_NAMES = ["outbox", "followupResults", "meta"];
+  const STORE_NAMES = ["outbox", "followupResults", "meta", "drafts", "archive", "photoOutbox"];
   const $ = (selector) => root.querySelector(selector);
   const status = $("[data-recovery-status]");
   const exportButton = $("[data-export-recovery]");
@@ -55,7 +55,7 @@
 
   const readSnapshot = async () => {
     const db = await openExistingDatabase();
-    const data = { outbox: [], followupResults: [], meta: [] };
+    const data = Object.fromEntries(STORE_NAMES.map((name) => [name, []]));
     const stores = Object.fromEntries(STORE_NAMES.map((name) => [name, Boolean(db?.objectStoreNames.contains(name))]));
     if (!db) return { data, stores, databasePresent: false, databaseVersion: null };
     try {
@@ -88,16 +88,19 @@
       : outbox.length || followupResults.length
         ? `Read successfully: ${outbox.length} pending submissions and ${followupResults.length} saved follow-up results.`
         : "Read successfully: no pending submissions or saved follow-up results were found in this browser for this website.";
+    if (snapshot.data.drafts.length || snapshot.data.archive.length || snapshot.data.photoOutbox.length) {
+      status.textContent += ` Also retained: ${snapshot.data.drafts.length} drafts, ${snapshot.data.archive.length} full archived entries, ${snapshot.data.photoOutbox.length} visits awaiting photos.`;
+    }
     if (snapshot.databasePresent && (!snapshot.stores.outbox || !snapshot.stores.followupResults)) {
       status.textContent += ` Missing saved-entry stores: ${["outbox", "followupResults"].filter((name) => !snapshot.stores[name]).join(", ")}. The existing database was left unchanged.`;
     }
     const groups = new Map();
-    for (const store of ["outbox", "followupResults"]) {
+    for (const store of ["outbox", "followupResults", "drafts", "archive", "photoOutbox"]) {
       for (const item of snapshot.data[store]) {
         const cbf = item?.cbf || "Unspecified CBF";
         const environment = item?.environment || "live";
         const key = JSON.stringify([cbf, environment]);
-        if (!groups.has(key)) groups.set(key, { cbf, environment, outbox: 0, followupResults: 0 });
+        if (!groups.has(key)) groups.set(key, { cbf, environment, outbox: 0, followupResults: 0, drafts: 0, archive: 0, photoOutbox: 0 });
         groups.get(key)[store]++;
       }
     }
@@ -105,7 +108,7 @@
     rows.replaceChildren();
     for (const group of groups.values()) {
       const row = document.createElement("tr");
-      for (const value of [group.cbf, group.environment, group.outbox, group.followupResults]) {
+      for (const value of [group.cbf, group.environment, group.outbox, group.followupResults, group.drafts, group.archive, group.photoOutbox]) {
         const cell = document.createElement("td");
         cell.textContent = String(value);
         row.append(cell);
@@ -132,6 +135,13 @@
       hasSnapshot = true;
       if (download) {
         const exportedAt = new Date().toISOString();
+        const exportable = async (value) => {
+          if (value instanceof Blob) return { name: value.name || "photo", type: value.type,
+            data: await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(value); }) };
+          if (Array.isArray(value)) return Promise.all(value.map(exportable));
+          if (value && typeof value === "object") return Object.fromEntries(await Promise.all(Object.entries(value).map(async ([key, item]) => [key, await exportable(item)])));
+          return value;
+        };
         const backup = {
           format: "arfsa-field-recovery", formatVersion: 1, exportedAt,
           source: {
@@ -143,8 +153,9 @@
             deviceId: snapshot.data.meta.find((item) => item?.key === "deviceId")?.value || null,
             stores: snapshot.stores,
           },
-          counts: { pending: snapshot.data.outbox.length, followupResults: snapshot.data.followupResults.length },
-          ...snapshot.data,
+          counts: { pending: snapshot.data.outbox.length, followupResults: snapshot.data.followupResults.length,
+            drafts: snapshot.data.drafts.length, archive: snapshot.data.archive.length, photoOutbox: snapshot.data.photoOutbox.length },
+          ...await exportable(snapshot.data),
         };
         const filename = `arfsa-field-recovery-${exportedAt.replace(/[:.]/g, "-")}.json`;
         const url = URL.createObjectURL(new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" }));

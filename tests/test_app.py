@@ -73,7 +73,7 @@ class ApplicationTest(unittest.TestCase):
                             self.assertEqual(len(prepare_followup_photos(field, value)), count)
 
     def test_existing_test_database_is_migrated_before_use(self):
-        from db import ensure_test_database
+        from db import DATABASE_SCHEMA_VERSION, ensure_test_database
 
         username = "admin"
         legacy_path = ensure_test_database(username, reset=True)
@@ -98,7 +98,7 @@ class ApplicationTest(unittest.TestCase):
             self.assertIn("followup_package_results", tables)
             self.assertIn("audit_undo_rows", tables)
             self.assertIn("audit_reverts", tables)
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 2)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], DATABASE_SCHEMA_VERSION)
 
     def test_deleted_or_stale_test_database_is_rebuilt_before_account_check(self):
         from db import ensure_test_database

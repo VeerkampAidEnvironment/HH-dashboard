@@ -38,10 +38,12 @@ from flask import (
 )
 from werkzeug.datastructures import MultiDict
 from werkzeug.security import check_password_hash, generate_password_hash
+from field_transfer import receive_part, assemble_upload, submission_fingerprint
 
 from bulk_import import BulkImportError, append_care_database, append_farmer_database
 from beneficiary_map import beneficiary_features
 from scoring_dashboard import build_scoring_overview
+from questionnaire_analysis import build_questionnaire_analysis, read_questionnaire_filters
 from db import (
     AuditRevertError,
     close_db,
@@ -411,7 +413,7 @@ def field_app_version(root: Path) -> str:
         "app.py", "followup_survey.py", "templates/base.html", "templates/field_app.html",
         "templates/field_recovery.html", "static/js/field-recovery.js",
         "static/css/app.css", "static/js/app.js", "static/js/field-app.js",
-        "static/js/field-updates.js", "static/js/field-service-worker.js",
+        "static/js/field-updates.js", "static/js/field-service-worker.js", "static/js/field-transport.js", "field_transfer.py", "db.py",
         "static/js/field-scoring.js",
         "static/vendor/html2canvas.min.js", "static/img/field-app-icon-192.png",
         "static/img/field-app-icon-512.png",
@@ -435,7 +437,9 @@ def create_app(test_config=None):
         app.config.update(test_config)
     static_files = [Path(app.static_folder) / folder / filename for folder, filename in (
         ("css", "app.css"), ("js", "app.js"), ("js", "momentum.js"),
+        ("js", "questionnaire-analysis.js"),
         ("js", "beneficiary-map.js"),
+        ("js", "field-recovery-import.js"),
         ("css", "identity-review.css"), ("js", "identity-review.js"),
     )]
     app.config["ASSET_VERSION"] = str(max(
@@ -501,6 +505,8 @@ def create_app(test_config=None):
             ).fetchone()
             if not user or not user["is_active"]:
                 session.clear()
+                if request.path.startswith("/field-app/api/"):
+                    return jsonify({"ok": False, "error": "Your account is no longer active. Saved entries remain on this tablet."}), 401
                 flash("Your account is no longer active.", "error")
                 return redirect(url_for("login"))
             session["username"] = user["username"]
@@ -511,7 +517,10 @@ def create_app(test_config=None):
             fh_allowed = {"dashboard", "record_list", "record_detail", "logout", "fh_settings", "fh_export", "fh_report"}
             if user["access_scope"] == "fh_dashboard" and request.endpoint not in fh_allowed:
                 abort(403)
-            ae_user_denied = {"data_entry", "bulk_upload", "users", "user_password", "user_status", "user_access"}
+            results_allowed = {"questionnaire_analysis", "logout"}
+            if user["access_scope"] == "questionnaire_results" and request.endpoint not in results_allowed:
+                abort(403)
+            ae_user_denied = {"data_entry", "bulk_upload", "users", "user_password", "user_status", "user_access", "questionnaire_analysis"}
             if user["access_scope"] == "ae_user" and request.endpoint in ae_user_denied:
                 abort(403)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.endpoint != "login":
@@ -559,6 +568,8 @@ def create_app(test_config=None):
                 destination = request.args.get("next", "")
                 if user["access_scope"] == "fh_dashboard":
                     destination = url_for("dashboard", dataset="care")
+                elif user["access_scope"] == "questionnaire_results":
+                    destination = url_for("questionnaire_analysis")
                 if not is_safe_redirect(destination):
                     destination = url_for("dashboard")
                 return redirect(destination)
@@ -617,6 +628,14 @@ def create_app(test_config=None):
             return render_template("fh_dashboard.html", dataset=dataset, filters=filters, **data)
         data = build_dashboard_data(get_db(), dataset, filters)
         return render_template("dashboard.html", dataset=dataset, filters=filters, **data)
+
+    @app.get("/questionnaire-analysis")
+    def questionnaire_analysis():
+        if session.get("access_scope") == "ae_user":
+            abort(403)
+        filters = read_questionnaire_filters(request.args)
+        data = build_questionnaire_analysis(get_db(), filters)
+        return render_template("questionnaire_analysis.html", filters=filters, **data)
 
     @app.post('/fh/settings')
     def fh_settings():
@@ -1753,7 +1772,7 @@ def create_app(test_config=None):
                 now = utc_now()
                 try:
                     access_scope = request.form.get("access_scope", "full")
-                    if access_scope not in {"full", "ae_user", "fh_dashboard"}:
+                    if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results"}:
                         access_scope = "full"
                     cbf_name = request.form.get("cbf_name", "").strip() if access_scope == "ae_user" else ""
                     if cbf_name not in cbfs:
@@ -1858,7 +1877,7 @@ def create_app(test_config=None):
             flash("For safety, you cannot change your own access level.", "error")
             return redirect(url_for("users"))
         access_scope = request.form.get("access_scope", "full")
-        if access_scope not in {"full", "ae_user", "fh_dashboard"}:
+        if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results"}:
             abort(400, "Invalid access level")
         cbfs = {row[0] for row in connection.execute(
             """SELECT DISTINCT cbf_name FROM records
@@ -1873,7 +1892,10 @@ def create_app(test_config=None):
             "UPDATE users SET access_scope=?, is_admin=?, cbf_name=?, updated_at=? WHERE id=?",
             (access_scope, is_admin, cbf_name or None, utc_now(), user_id),
         )
-        label = {"full": "Full system access", "ae_user": "AE User", "fh_dashboard": "FH dashboard only"}[access_scope]
+        label = {
+            "full": "Full system access", "ae_user": "AE User",
+            "fh_dashboard": "FH dashboard only", "questionnaire_results": "Questionnaire results only",
+        }[access_scope]
         log_audit(connection, session["username"], "change_access", "user", user_id,
                   f"Changed access for {user['username']} to {label}",
                   {"access_scope": access_scope, "cbf_name": cbf_name or None})
@@ -2124,6 +2146,7 @@ def create_app(test_config=None):
             response["recommended_action_label"] = action_labels.get(response["recommended_action"], response["recommended_action"])
         return render_template(
             "followup_results.html", assessment=assessment, responses=responses,
+            pending_photo_count=connection.execute("SELECT COUNT(*) FROM field_photo_pending WHERE event_id=? AND stored_photo IS NULL", (event_id,)).fetchone()[0],
             action_options=NEXT_ACTION_OPTIONS, finalized=request.args.get("finalized") == "1",
         )
 
@@ -2143,6 +2166,9 @@ def create_app(test_config=None):
                 "appVersion": app.config["FIELD_APP_VERSION"],
                 "bootstrapUrl": url_for("field_app_bootstrap"),
                 "syncUrl": url_for("field_app_sync"),
+                "sessionUrl": url_for("field_app_session"),
+                "chunkUrl": url_for("field_app_upload_part"),
+                "completeUrl": url_for("field_app_upload_complete"),
                 "csrfToken": csrf_token(),
                 "assignedCbf": assigned_cbf,
                 "canChooseCbf": session.get("access_scope") != "ae_user",
@@ -2188,6 +2214,69 @@ def create_app(test_config=None):
         response.headers["Cache-Control"] = "no-cache"
         return response
 
+    @app.get("/field-recovery/import/")
+    @admin_required
+    def field_recovery_import():
+        response = make_response(render_template("field_recovery_import.html"))
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    @app.post("/field-app/api/recovery-preview")
+    @admin_required
+    def field_recovery_preview():
+        if session.get("test_environment"):
+            return jsonify({"error": "Exit the testing environment before recovering Live submissions."}), 409
+        payload = request.get_json(silent=True)
+        try:
+            validate_recovery_source(payload)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        submissions = payload.get("submissions")
+        if not isinstance(submissions, list) or not 1 <= len(submissions) <= 1000:
+            return jsonify({"error": "Preview between 1 and 1000 pending submissions."}), 400
+        connection = get_db()
+        seen = set()
+        results = []
+        for submission in submissions:
+            result = inspect_recovery_submission(connection, submission, metadata_only=True)
+            if result["id"] in seen:
+                result = {"id": result["id"], "status": "rejected", "message": "The backup repeats this submission ID."}
+            seen.add(result["id"])
+            results.append(result)
+        return jsonify({"results": results})
+
+    @app.post("/field-app/api/recovery-import")
+    @admin_required
+    def field_recovery_upload():
+        if session.get("test_environment"):
+            return jsonify({"error": "Exit the testing environment before recovering Live submissions."}), 409
+        payload = request.get_json(silent=True)
+        try:
+            source = validate_recovery_source(payload)
+        except ValueError as error:
+            return jsonify({"error": str(error)}), 400
+        submission = payload.get("submission")
+        connection = get_db()
+        result = inspect_recovery_submission(connection, submission)
+        if result["status"] == "ready":
+            try:
+                result = synchronize_field_submission(
+                    connection, submission["cbf"], submission, session["username"], source["deviceId"],
+                )
+            except (TypeError, ValueError, AttributeError):
+                connection.rollback()
+                result = {"id": submission["id"], "status": "rejected",
+                          "message": "The saved submission has invalid answer data. Keep the backup for investigation."}
+            if result["status"] == "accepted":
+                log_audit(
+                    connection, session["username"], "field_recovery_import", "field_event", result["eventId"],
+                    f"Recovered Field App submission for {submission['cbf']}",
+                    {"submission_id": submission["id"], "cbf": submission["cbf"],
+                     "source_device_id": source["deviceId"], "backup_exported_at": source.get("exportedAt")},
+                )
+                connection.commit()
+        return jsonify({"result": result})
+
     @app.get("/field-app/service-worker.js")
     def field_app_service_worker():
         source = (Path(app.static_folder) / "js" / "field-service-worker.js").read_text(encoding="utf-8")
@@ -2214,6 +2303,65 @@ def create_app(test_config=None):
         refresh_time_sensitive_statuses(connection)
         return jsonify({"ok": True, "package": build_field_app_package(connection, cbf_name)})
 
+    @app.get("/field-app/api/session")
+    def field_app_session():
+        response = jsonify({"ok": True, "username": session["username"], "csrfToken": csrf_token(),
+                            "assignedCbf": session.get("cbf_name", "") if session.get("access_scope") == "ae_user" else "",
+                            "environment": "test" if session.get("test_environment") else "live"})
+        response.headers["Cache-Control"] = "no-store"
+        return response
+
+    def upload_context(payload):
+        if not isinstance(payload, dict):
+            raise ValueError("Invalid upload data.")
+        expected = "test" if session.get("test_environment") else "live"
+        if payload.get("environment") != expected:
+            raise ValueError("The environment has changed. Reopen the Field App; saved entries will remain on the tablet.")
+        device = payload.get("deviceId")
+        if not isinstance(device, str) or not 1 <= len(device.strip()) <= 100:
+            raise ValueError("This tablet could not be identified.")
+        return field_app_cbf(get_db(), payload.get("cbf", "")), device
+
+    @app.post("/field-app/api/upload-part")
+    def field_app_upload_part():
+        payload = request.get_json(silent=True)
+        try:
+            cbf, device = upload_context(payload)
+            connection = get_db()
+            event = connection.execute("SELECT id FROM field_events WHERE client_submission_id=? AND cbf_name=? AND device_id=? AND client_wire_hash=?",
+                                       (payload.get("submissionId"), cbf, device, payload.get("payloadHash"))).fetchone()
+            if event and payload.get("purpose") != "photo":
+                return jsonify({"ok": True, "result": {"id": payload["submissionId"], "eventId": event["id"],
+                                                       "status": "duplicate", "payloadHash": payload["payloadHash"]}})
+            upload_id = receive_part(connection, payload, session["username"], cbf)
+            received = [row[0] for row in connection.execute("SELECT part_index FROM field_upload_parts WHERE upload_id=?", (upload_id,))]
+            return jsonify({"ok": True, "uploadId": upload_id, "received": received})
+        except ValueError as error:
+            return jsonify({"ok": False, "error": str(error)}), 400
+
+    @app.post("/field-app/api/upload-complete")
+    def field_app_upload_complete():
+        payload = request.get_json(silent=True)
+        try:
+            cbf, device = upload_context(payload)
+            connection = get_db()
+            upload_id = payload.get("uploadId")
+            if not isinstance(upload_id, str) or not re.fullmatch(r"[a-f0-9]{64}", upload_id):
+                raise ValueError("Invalid upload handle.")
+            submission, wire_hash = assemble_upload(connection, upload_id, session["username"], cbf, device)
+            if submission.get("environment", "live") != payload["environment"]:
+                raise ValueError("This entry belongs to a different environment.")
+            if payload.get("purpose") == "photo":
+                result = attach_field_photo(connection, cbf, device, submission, wire_hash)
+            else:
+                result = synchronize_field_submission(connection, cbf, submission, session["username"], device, wire_hash=wire_hash)
+            if result["status"] in {"accepted", "duplicate"}:
+                connection.execute("DELETE FROM field_uploads WHERE id=?", (upload_id,))
+                connection.commit()
+            return jsonify({"ok": result["status"] in {"accepted", "duplicate"}, "results": [result]})
+        except ValueError as error:
+            return jsonify({"ok": False, "error": str(error)}), 400
+
     @app.post("/field-app/api/sync")
     def field_app_sync():
         connection = get_db()
@@ -2224,6 +2372,16 @@ def create_app(test_config=None):
         cbf_name = field_app_cbf(connection, requested_cbf)
         device_id = str(payload.get("deviceId") or "").strip()
         submissions = payload.get("submissions")
+        encoded = payload.get("encodedSubmissions")
+        wire_hashes = []
+        if encoded is not None:
+            if not isinstance(encoded, list) or not 1 <= len(encoded) <= 5 or any(not isinstance(item, str) for item in encoded):
+                return jsonify({"ok": False, "error": "Invalid encoded submissions."}), 400
+            try:
+                submissions = [json.loads(item) for item in encoded]
+                wire_hashes = [hashlib.sha256(item.encode()).hexdigest() for item in encoded]
+            except ValueError:
+                return jsonify({"ok": False, "error": "Invalid encoded submission data."}), 400
         if not device_id or len(device_id) > 100:
             return jsonify({"ok": False, "error": "This tablet could not be identified."}), 400
         if not isinstance(submissions, list) or len(submissions) > 100:
@@ -2237,9 +2395,10 @@ def create_app(test_config=None):
             return jsonify({"ok": False, "error": "These entries belong to a different environment and cannot be synchronized here."}), 409
         results = [
             synchronize_field_submission(
-                connection, cbf_name, submission, session["username"], device_id
+                connection, cbf_name, submission, session["username"], device_id,
+                wire_hash=wire_hashes[index] if wire_hashes else None,
             )
-            for submission in submissions
+            for index, submission in enumerate(submissions)
         ]
         for result in results:
             if result["status"] in {"accepted", "duplicate"} and result.get("eventId"):
@@ -2385,6 +2544,83 @@ def available_ae_cbfs(connection) -> list[str]:
     ).fetchall()]
 
 
+def validate_recovery_source(payload) -> dict:
+    if not isinstance(payload, dict) or not isinstance(payload.get("source"), dict):
+        raise ValueError("Choose a Field App recovery backup first.")
+    source = payload["source"]
+    device_id = source.get("deviceId")
+    if not isinstance(device_id, str) or not device_id.strip() or len(device_id) > 100:
+        raise ValueError("The backup has no valid original tablet ID. Keep it for investigation.")
+    origin = urlparse(str(source.get("origin") or ""))
+    if origin.scheme not in {"http", "https"} or origin.netloc.lower() != request.host.lower() \
+            or origin.path not in {"", "/"} or origin.query or origin.fragment:
+        raise ValueError("This backup belongs to a different website. Import it into its original server.")
+    return source
+
+
+def inspect_recovery_submission(connection, submission, *, metadata_only=False) -> dict:
+    """Check identity and ownership without writing; full answers use normal sync validation."""
+    submission_id = submission.get("id", "") if isinstance(submission, dict) else ""
+    if not isinstance(submission_id, str):
+        submission_id = ""
+    result = {"id": submission_id, "status": "rejected"}
+
+    def reject(message):
+        return {**result, "message": message}
+
+    if not isinstance(submission, dict) or not re.fullmatch(r"[A-Za-z0-9._:-]{8,100}", submission_id):
+        return reject("The saved submission ID is invalid.")
+    if submission.get("environment", "live") != "live":
+        return reject("Practice/Test entries cannot be imported into the Live database.")
+    cbf = submission.get("cbf")
+    if not isinstance(cbf, str) or not cbf or cbf != cbf.strip():
+        return reject("The submission has no valid original CBF name.")
+    kind = submission.get("type")
+    if not isinstance(kind, str) or kind not in {"followup", "centralized"}:
+        return reject("The saved submission type is not supported.")
+    if not isinstance(submission.get("eventDate"), str) or not valid_iso_date(submission["eventDate"]):
+        return reject("The saved visit date is invalid.")
+    existing = connection.execute(
+        "SELECT id, cbf_name, event_type, event_date FROM field_events WHERE client_submission_id=?",
+        (submission_id,),
+    ).fetchone()
+    if existing:
+        if existing["cbf_name"] != cbf or existing["event_type"] != kind or existing["event_date"] != submission["eventDate"]:
+            return reject("This submission ID already exists with a different CBF, type or date. Investigate before importing.")
+        return {**result, "status": "duplicate", "eventId": existing["id"], "message": "Already saved on the server; no new entry needed."}
+    if cbf not in available_ae_cbfs(connection):
+        return reject("The original CBF is not available in this database.")
+    if kind == "followup":
+        record_ids = [submission.get("recordId")]
+        has_payload = isinstance(submission.get("answers"), dict) or bool(submission.get("responses"))
+    else:
+        entries = submission.get("entries")
+        if metadata_only:
+            record_ids = submission.get("recordIds")
+        else:
+            record_ids = [item.get("recordId") for item in entries if isinstance(item, dict)] if isinstance(entries, list) else []
+        has_payload = isinstance(entries, list) and bool(entries)
+    if not isinstance(record_ids, list) or not record_ids or len(record_ids) > 2000:
+        return reject("The submission has no valid beneficiary IDs.")
+    if any(not isinstance(record_id, int) or isinstance(record_id, bool) or record_id <= 0 for record_id in record_ids):
+        return reject("A saved beneficiary ID is invalid.")
+    if not (submission.get("hasPayload") if metadata_only else has_payload):
+        return reject("This entry has no original answers or attendance data; a result summary alone cannot be imported.")
+    name = ""
+    for record_id in set(record_ids):
+        record = connection.execute(
+            "SELECT name, cbf_name FROM records WHERE id=? AND dataset='training' AND archived_at IS NULL",
+            (record_id,),
+        ).fetchone()
+        if not record:
+            return reject("A saved beneficiary no longer exists or is archived. Investigate this entry before importing.")
+        if record["cbf_name"] != cbf and not is_coordinator_cbf(cbf):
+            return reject("A beneficiary is assigned to a different CBF. The original CBF will not be replaced automatically.")
+        name = record["name"]
+    return {**result, "status": "ready", "beneficiaryName": name if kind == "followup" else f"{len(set(record_ids))} beneficiaries",
+            "message": "Ready. Answers will be validated and scored by the server during import."}
+
+
 def field_app_cbf(connection, requested_cbf: str) -> str:
     requested_cbf = str(requested_cbf or "").strip()
     if session.get("access_scope") == "ae_user":
@@ -2501,7 +2737,158 @@ def build_field_app_package(connection, cbf_name: str) -> dict:
     }
 
 
-def synchronize_field_submission(connection, cbf_name: str, submission, username: str, device_id: str) -> dict:
+def synchronize_field_submission(connection, cbf_name: str, submission, username: str, device_id: str, *, wire_hash=None) -> dict:
+    """Only confirm the same immutable visit, and log receipts without answers."""
+    if not isinstance(submission, dict):
+        return {"id": "", "status": "rejected", "message": "A submission is not valid."}
+    sid = str(submission.get("id") or "")
+    if submission.get("cbf", cbf_name) != cbf_name:
+        return {"id": sid, "status": "rejected", "message": "The saved entry belongs to another CBF."}
+    try:
+        fingerprint = submission_fingerprint(submission)
+    except (TypeError, ValueError):
+        return {"id": sid, "status": "rejected", "message": "The saved entry has invalid answer data."}
+    manifests = submission.get("pendingPhotos", [])
+    topics = submission.get("topics", [])
+    if manifests and (not isinstance(topics, list) or len(topics) > len(TRAINING_TOPICS) or any(not isinstance(topic, str) or topic not in TRAINING_TOPICS for topic in topics)):
+        return {"id": sid, "status": "rejected", "message": "Invalid training topics in the saved photo manifest."}
+    allowed_photos = {item["id"] for item in followup_submission_questions(topics, submission.get("surveyVersion", "")) if item["type"] == "photos"} if manifests else set()
+    seen_photos = set()
+    if not isinstance(manifests, list) or len(manifests) > 48:
+        return {"id": sid, "status": "rejected", "message": "Invalid photo manifest."}
+    for item in manifests:
+        if not isinstance(item, dict) or item.get("question") not in allowed_photos \
+                or not isinstance(item.get("slot"), int) or isinstance(item["slot"], bool) or not 0 <= item["slot"] < 6 \
+                or not isinstance(item.get("photoHash"), str) or not re.fullmatch(r"[a-f0-9]{64}", item["photoHash"]) \
+                or not isinstance(item.get("name"), str) or len(item["name"]) > 255 \
+                or (item["question"], item["slot"]) in seen_photos:
+            return {"id": sid, "status": "rejected", "message": "Invalid photo manifest. Original photos remain on the tablet."}
+        seen_photos.add((item["question"], item["slot"]))
+    existing = connection.execute("SELECT * FROM field_events WHERE client_submission_id=?", (sid,)).fetchone()
+    legacy_conflict = False
+    if existing and not existing["client_payload_hash"] and submission.get("type") == "followup":
+        assessment = connection.execute("SELECT record_id FROM followup_assessments WHERE event_id=?", (existing["id"],)).fetchone()
+        legacy_conflict = bool(assessment and assessment[0] != submission.get("recordId"))
+    if existing and (existing["cbf_name"] != cbf_name or existing["event_type"] != submission.get("type")
+                     or existing["event_date"] != submission.get("eventDate")
+                     or (existing["device_id"] and existing["device_id"] != device_id)
+                     or (existing["client_payload_hash"] and existing["client_payload_hash"] != fingerprint) or legacy_conflict):
+        result = {"id": sid, "status": "rejected", "message": "This submission ID already belongs to different saved data. Keep this entry and contact an administrator."}
+    else:
+        result = _synchronize_field_submission(connection, cbf_name, submission, username, device_id, payload_hash=fingerprint, wire_hash=wire_hash)
+    if result["status"] in {"accepted", "duplicate"} and result.get("eventId"):
+        committed = connection.execute("SELECT cbf_name,device_id,client_payload_hash FROM field_events WHERE id=?", (result["eventId"],)).fetchone()
+        if not committed or committed["cbf_name"] != cbf_name or (committed["device_id"] and committed["device_id"] != device_id) \
+                or (committed["client_payload_hash"] and committed["client_payload_hash"] != fingerprint):
+            return {"id": sid, "status": "rejected", "message": "Conflicting server receipt. Keep this saved entry and contact an administrator."}
+        connection.execute("UPDATE field_events SET client_payload_hash=COALESCE(client_payload_hash,?), client_wire_hash=COALESCE(client_wire_hash,?) WHERE id=?",
+                           (fingerprint, wire_hash, result["eventId"]))
+        for item in manifests:
+            connection.execute("INSERT OR IGNORE INTO field_photo_pending(event_id,question,slot,name,photo_hash) VALUES(?,?,?,?,?)",
+                               (result["eventId"], item["question"], item["slot"], item["name"], item["photoHash"]))
+        connection.commit()
+        if wire_hash:
+            result["payloadHash"] = wire_hash
+    current_app.logger.info("field_sync %s", json.dumps({"account": username, "cbf": cbf_name,
+        "environment": "test" if session.get("test_environment") else "live", "deviceId": device_id,
+        "submissionId": sid, "status": result["status"], "eventId": result.get("eventId"),
+        "payloadHash": wire_hash, "message": result.get("message", "")[:500]}))
+    return result
+
+
+def attach_field_photo(connection, cbf, device, submission, wire_hash):
+    """Attach only to a committed visit owned by this CBF/device, idempotently."""
+    event_id, question, slot = (submission.get(key) for key in ("eventId", "question", "slot"))
+    if not isinstance(event_id, int) or isinstance(event_id, bool) or not isinstance(question, str) \
+            or not isinstance(slot, int) or isinstance(slot, bool):
+        raise ValueError("Invalid photo destination.")
+    expected = connection.execute("""SELECT p.* FROM field_photo_pending p JOIN field_events e ON e.id=p.event_id
+        WHERE p.event_id=? AND p.question=? AND p.slot=? AND e.cbf_name=? AND e.device_id=? AND e.client_submission_id=?""",
+        (event_id, question, slot, cbf, device, submission.get("visitId"))).fetchone()
+    photo = submission.get("photo")
+    if not expected or not isinstance(photo, dict) or not isinstance(photo.get("data"), str) \
+            or hashlib.sha256(photo["data"].encode()).hexdigest() != expected["photo_hash"] or photo.get("name") != expected["name"]:
+        raise ValueError("This photo does not match the original visit. Keep the tablet's saved copy.")
+    result = {"id": submission["id"], "eventId": event_id, "status": "duplicate" if expected["stored_photo"] else "accepted", "payloadHash": wire_hash}
+    prepared = prepare_followup_photos("__field_attachment__", json.dumps([photo]), maximum=1)[0]
+    folder = Path(current_app.config["FOLLOWUP_PHOTO_FOLDER"])
+
+    def stored_file_is_complete(value):
+        if not value:
+            return False
+        filename = json.loads(value).get("file")
+        return isinstance(filename, str) and Path(filename).name == filename \
+            and (folder / filename).is_file() and (folder / filename).read_bytes() == prepared["data"]
+
+    if stored_file_is_complete(expected["stored_photo"]):
+        return result
+    # Serialize concurrent finalizations. Only the receipt holder may update the
+    # normalized answers; neither retries nor out-of-order parts append twice.
+    connection.execute("BEGIN IMMEDIATE")
+    try:
+        current = connection.execute("SELECT stored_photo FROM field_photo_pending WHERE event_id=? AND question=? AND slot=?", (event_id, question, slot)).fetchone()
+        if not current:
+            raise ValueError("This visit was removed while its photo uploaded. The tablet's copy is retained.")
+        if stored_file_is_complete(current[0]):
+            connection.rollback()
+            return {**result, "status": "duplicate"}
+        folder.mkdir(parents=True, exist_ok=True)
+        responses = connection.execute("""SELECT fr.id,fr.answers FROM followup_responses fr JOIN field_event_entries i ON i.id=fr.event_entry_id WHERE i.event_id=?""", (event_id,)).fetchall()
+        stored = None
+        # An older app may have committed the original photo before its response
+        # was lost. Reuse identical content rather than adding a second photo.
+        if responses:
+            previous = json.loads(responses[0]["answers"]).get(question, {}).get("answer", [])
+            for item in previous:
+                filename = item.get("file") if isinstance(item, dict) else None
+                if isinstance(filename, str) and Path(filename).name == filename:
+                    existing_file = folder / filename
+                    if existing_file.is_file() and existing_file.read_bytes() == prepared["data"]:
+                        stored = item
+                        break
+        if not stored:
+            filename = hashlib.sha256(f"{event_id}:{question}:{slot}:{expected['photo_hash']}".encode()).hexdigest() + prepared["extension"]
+            temporary = folder / f".{secrets.token_hex(16)}.upload"
+            try:
+                with temporary.open("wb") as stream:
+                    stream.write(prepared["data"])
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                temporary.replace(folder / filename)
+                if os.name != "nt":
+                    descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(descriptor)
+                    finally:
+                        os.close(descriptor)
+            finally:
+                temporary.unlink(missing_ok=True)
+            stored = {"file": filename, "name": prepared["name"]}
+        connection.execute("UPDATE field_photo_pending SET stored_photo=? WHERE event_id=? AND question=? AND slot=?",
+                           (json.dumps(stored), event_id, question, slot))
+        photos = [json.loads(row[0]) for row in connection.execute("SELECT stored_photo FROM field_photo_pending WHERE event_id=? AND question=? AND stored_photo IS NOT NULL ORDER BY slot", (event_id, question))]
+        for row in responses:
+            answers = json.loads(row["answers"])
+            answer = answers.setdefault(question, {"source_id": question, "question": "Visit photo", "type": "photos"})
+            # Never discard pre-existing photos from a previously uploaded visit.
+            previous = answer.get("answer", [])
+            merged = {item["file"]: item for item in previous if isinstance(item, dict) and item.get("file")}
+            merged.update({item["file"]: item for item in photos})
+            answer["answer"] = list(merged.values())
+            connection.execute("UPDATE followup_responses SET answers=? WHERE id=?", (json.dumps(answers, ensure_ascii=False), row["id"]))
+        if not responses:
+            raise ValueError("The saved visit answers were not found. Photo remains on the tablet.")
+        log_audit(connection, session["username"], "field_photo_uploaded", "field_event", event_id,
+                  "Added a deferred Field App photo", {"submission_id": submission.get("visitId"), "question": question, "slot": slot})
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
+    current_app.logger.info("field_photo %s", json.dumps({"eventId": event_id, "deviceId": device, "question": question, "slot": slot, "status": result["status"]}))
+    return result
+
+
+def _synchronize_field_submission(connection, cbf_name: str, submission, username: str, device_id: str, *, payload_hash=None, wire_hash=None) -> dict:
     if not isinstance(submission, dict):
         return {"id": "", "status": "rejected", "message": "A submission is not valid."}
     submission_id = str(submission.get("id") or "").strip()
@@ -2623,6 +3010,8 @@ def synchronize_field_submission(connection, cbf_name: str, submission, username
             client_submission_id=submission_id,
             device_id=device_id,
             client_created_at=client_created_at,
+            client_payload_hash=payload_hash,
+            client_wire_hash=wire_hash,
             **save_kwargs,
         )
     except sqlite3.IntegrityError:
@@ -2651,6 +3040,8 @@ def save_centralized_training(
     connection, cbf_name: str, values, username: str, *,
     client_submission_id: str | None = None, device_id: str | None = None,
     client_created_at: str | None = None,
+    client_payload_hash: str | None = None,
+    client_wire_hash: str | None = None,
 ):
     event_date = valid_iso_date(values.get("event_date", ""))
     location_choice = values.get("location_choice", "").strip()
@@ -2707,10 +3098,10 @@ def save_centralized_training(
     cursor = connection.execute(
         """INSERT INTO field_events(
                event_type, cbf_name, event_date, location, created_by, created_at,
-               client_submission_id, device_id, client_created_at
-           ) VALUES('centralized', ?, ?, ?, ?, ?, ?, ?, ?)""",
+               client_submission_id, device_id, client_created_at, client_payload_hash, client_wire_hash
+           ) VALUES('centralized', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (cbf_name, event_date, location, username, utc_now(),
-         client_submission_id, device_id, client_created_at),
+         client_submission_id, device_id, client_created_at, client_payload_hash, client_wire_hash),
     )
     event_id = cursor.lastrowid
     for record_id, topic in sorted(requested_entries):
@@ -2739,6 +3130,8 @@ def save_followup(
     connection, cbf_name: str, values, username: str, *,
     client_submission_id: str | None = None, device_id: str | None = None,
     client_created_at: str | None = None,
+    client_payload_hash: str | None = None,
+    client_wire_hash: str | None = None,
     latitude: float | None = None, longitude: float | None = None,
     location_accuracy_m: float | None = None, location_captured_at: str | None = None,
 ):
@@ -2748,6 +3141,8 @@ def save_followup(
             client_submission_id=client_submission_id,
             device_id=device_id,
             client_created_at=client_created_at,
+            client_payload_hash=client_payload_hash,
+            client_wire_hash=client_wire_hash,
             latitude=latitude,
             longitude=longitude,
             location_accuracy_m=location_accuracy_m,
@@ -2851,11 +3246,11 @@ def save_followup(
         """INSERT INTO field_events(
                event_type, cbf_name, event_date, location, created_by, created_at,
                client_submission_id, device_id, client_created_at,
-               latitude, longitude, location_accuracy_m, location_captured_at
-           ) VALUES('followup', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               latitude, longitude, location_accuracy_m, location_captured_at, client_payload_hash, client_wire_hash
+           ) VALUES('followup', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (cbf_name, event_date, username, utc_now(),
          client_submission_id, device_id, client_created_at,
-         latitude, longitude, location_accuracy_m, location_captured_at),
+         latitude, longitude, location_accuracy_m, location_captured_at, client_payload_hash, client_wire_hash),
     )
     event_id = cursor.lastrowid
     for entry in response_entries:
@@ -2929,6 +3324,8 @@ def save_scored_followup(
     connection, cbf_name: str, values, username: str, *,
     client_submission_id: str | None = None, device_id: str | None = None,
     client_created_at: str | None = None,
+    client_payload_hash: str | None = None,
+    client_wire_hash: str | None = None,
     latitude: float | None = None, longitude: float | None = None,
     location_accuracy_m: float | None = None, location_captured_at: str | None = None,
 ):
@@ -3154,10 +3551,10 @@ def save_scored_followup(
         """INSERT INTO field_events(
                event_type, cbf_name, event_date, location, created_by, created_at,
                client_submission_id, device_id, client_created_at,
-               latitude, longitude, location_accuracy_m, location_captured_at
-           ) VALUES('followup', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               latitude, longitude, location_accuracy_m, location_captured_at, client_payload_hash, client_wire_hash
+           ) VALUES('followup', ?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
         (cbf_name, event_date, username, utc_now(), client_submission_id, device_id,
-         client_created_at, latitude, longitude, location_accuracy_m, location_captured_at),
+         client_created_at, latitude, longitude, location_accuracy_m, location_captured_at, client_payload_hash, client_wire_hash),
     )
     event_id = cursor.lastrowid
     created_at = utc_now()

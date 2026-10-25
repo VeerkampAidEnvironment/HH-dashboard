@@ -1,0 +1,121 @@
+{% extends "base.html" %}
+{% block title %}Questionnaire analysis - ARFSA{% endblock %}
+{% block content %}
+{% macro question_result(question, result, scoring=none, package_mode=false) %}
+<article class="questionnaire-question-result" data-question-id="{{ question.id }}" {% if package_mode %}data-package-question="{{ question.id }}"{% endif %}>
+  <div class="questionnaire-question-title"><div><span>{{ question.source_id }}</span><h3>{{ question.label }}</h3></div><div class="questionnaire-answer-count"><strong>{{ result.answered }}</strong><small>recorded answers</small></div></div>
+  {% if scoring %}<div class="questionnaire-scoring-summary">
+    <div><span>Question score rate</span><strong class="{{ 'metric-text' if scoring.score_rate is none }}">{{ (scoring.score_rate ~ '%') if scoring.score_rate is not none else ('No scored answers' if scoring.has_score_rule else 'Not individually scored') }}</strong><small>{% if scoring.scored_answers %}{{ scoring.scored_answers }} scored answers · 2 points possible each{% else %}Based on answered, scorable visits{% endif %}</small></div>
+    <div><span>Critical failures</span><strong>{{ scoring.critical_failures }}</strong><small>Answered visits triggering a critical rule</small></div>
+  </div>{% endif %}
+  {% if result.numeric %}<div class="questionnaire-number-summary">{% for label, value in [('Average', result.numeric.average), ('Median', result.numeric.median), ('Minimum', result.numeric.minimum), ('Maximum', result.numeric.maximum)] %}<div><span>{{ label }}</span><strong>{{ value }}{% if result.numeric.unit %} {{ result.numeric.unit }}{% endif %}</strong></div>{% endfor %}</div>{% endif %}
+  <div class="questionnaire-response-bars">
+    {% set largest = result.rows|map(attribute='count')|max if result.rows else 1 %}
+    {% for row in result.rows %}<div class="questionnaire-response-row"><div><strong>{{ row.label }}</strong><small>{{ row.percent }}%</small></div><div class="progress"><span style="width: {{ (row.count / largest * 100) if largest else 0 }}%"></span></div><b>{{ row.count }}</b></div>{% else %}<p class="muted">No answers were recorded for this question in the selected scope.</p>{% endfor %}
+  </div>
+  {% if result.note %}<p class="panel-note">{{ result.note }}</p>{% endif %}
+</article>
+{% endmacro %}
+<section class="dashboard-hero questionnaire-hero">
+  <div class="hero-copy"><p class="eyebrow hero-eyebrow">Aggregate follow-up evidence</p><h1>Questionnaire analysis</h1><p>Explore overall questionnaire patterns, question responses and training performance. Names and individual answers are never shown on this page.</p></div>
+  <div class="hero-actions"><div class="hero-meta"><span class="live-dot"></span><div><strong>Anonymous analysis</strong><small>Every result responds to the selected scope</small></div></div></div>
+</section>
+
+<details class="dashboard-filter-details questionnaire-filter-details" open>
+  <summary><span>Analysis scope</span><small>Date, CBF, group, training, result and visit basis</small></summary>
+  <form class="filter-panel questionnaire-filters" method="get">
+    <input type="hidden" name="package" value="{{ filters.package }}">
+    <input type="hidden" name="view" value="{{ filters.view }}">
+    <label>From<input type="date" name="date_from" value="{{ filters.date_from }}"></label>
+    <label>To<input type="date" name="date_to" value="{{ filters.date_to }}"></label>
+    <label>CBF<select name="cbf"><option value="">All CBFs</option>{% for item in options.cbfs %}<option value="{{ item }}" {{ 'selected' if filters.cbf == item }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Group<select name="group"><option value="">All groups</option>{% for item in options.groups %}<option value="{{ item }}" {{ 'selected' if filters.group == item }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Training type<select name="topic"><option value="">All training types</option>{% for item in options.topics %}<option value="{{ item }}" {{ 'selected' if filters.topic == item }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Result<select name="status"><option value="">All results</option>{% for item in ['Achieved', 'Partial', 'Failed'] %}<option value="{{ item }}" {{ 'selected' if filters.status == item }}>{{ item }}</option>{% endfor %}</select></label>
+    <label>Repeat visits<select name="mode"><option value="latest" {{ 'selected' if filters.mode == 'latest' }}>Latest per beneficiary</option><option value="first" {{ 'selected' if filters.mode == 'first' }}>First per beneficiary</option><option value="average" {{ 'selected' if filters.mode == 'average' }}>All visits / average profile</option></select></label>
+    <div class="filter-actions"><button class="button button-primary" type="submit">Apply</button><a class="button button-ghost" href="{{ url_for('questionnaire_analysis') }}">Reset</a></div>
+  </form>
+</details>
+
+<section class="panel questionnaire-view-controls" aria-labelledby="questionnaire-view-title">
+  <div><p class="eyebrow">Display</p><h2 id="questionnaire-view-title">Choose what to show</h2><p>Switch sections on or off to focus this analysis. You can show more than one at a time.</p></div>
+  <div class="questionnaire-view-switches" role="group" aria-label="Analysis sections">
+    {% for key, label, enabled in [('overview', 'Overview', true), ('questions', 'Question explorer', true), ('results', 'Training results', false), ('findings', 'Critical findings', false), ('spider', 'Spider chart', false)] %}
+    <label class="questionnaire-view-switch"><input type="checkbox" data-analysis-toggle="{{ key }}" {{ 'checked' if enabled }}><span class="questionnaire-switch-track" aria-hidden="true"></span><span>{{ label }}</span></label>
+    {% endfor %}
+  </div>
+</section>
+
+<section class="kpi-grid questionnaire-kpis" aria-label="Questionnaire overview" data-analysis-panel="overview">
+  {% for label, value, detail, tone, icon in [
+    ('Questionnaires', overview.questionnaires, 'Submitted visits in scope', 'teal', 'Q'),
+    ('Beneficiaries represented', overview.beneficiaries, 'Anonymous people with a scored result', 'blue', 'B'),
+    ('Pass rate', overview.pass_rate ~ '%', overview.assessments ~ ' training assessments', 'green', 'OK'),
+    ('Average score', (overview.average_score ~ '%') if overview.average_score is not none else '—', 'Across scored training results', 'green', 'AV'),
+    ('Critical visits', overview.critical_visits, 'Visits with at least one critical failure', 'red', '!'),
+    ('Actions recommended', overview.actions, 'Follow-up or centralized training actions', 'orange', 'A')
+  ] %}
+  <article class="kpi-card tone-{{ tone }}"><div class="kpi-top"><span class="kpi-icon">{{ icon }}</span><span class="kpi-label">{{ label }}</span></div><strong>{{ value }}</strong><small>{{ detail }}</small></article>
+  {% endfor %}
+</section>
+
+<section class="questionnaire-overview-grid" data-analysis-panel="overview">
+  <article class="panel questionnaire-outcomes">
+    <div class="panel-heading"><div><p class="eyebrow">Overview</p><h2>Household outcomes</h2><p>Distribution of calculated outcomes for the questionnaires in scope.</p></div></div>
+    <div class="questionnaire-bar-list">
+      {% for item in outcomes %}<div class="questionnaire-bar-row"><div><strong>{{ item.code }}</strong><span>{{ item.label }}</span></div><div class="progress"><span style="width: {{ item.percent }}%"></span></div><b>{{ item.count }}<small>{{ item.percent }}%</small></b></div>{% else %}<p class="muted">No calculated household outcomes match the selected scope.</p>{% endfor %}
+    </div>
+  </article>
+  <article class="panel questionnaire-timeline">
+    <div class="panel-heading"><div><p class="eyebrow">Overview</p><h2>Questionnaires over time</h2><p>Completed questionnaire visits by month.</p></div></div>
+    <div class="questionnaire-month-bars">
+      {% for item in timeline %}<div><span>{{ item.month }}</span><div><i style="height: {{ [item.width, 3]|max }}%"></i></div><strong>{{ item.count }}</strong></div>{% else %}<p class="muted">No submitted questionnaires match the selected scope.</p>{% endfor %}
+    </div>
+  </article>
+</section>
+
+<section class="panel questionnaire-explorer" id="question-explorer" data-analysis-panel="questions">
+  <div class="panel-heading questionnaire-explorer-heading">
+    <div><p class="eyebrow">Question explorer</p><h2>Explore questionnaire answers</h2><p>View all questionnaire questions, narrow to a practice package, or inspect one question. Free text and identifiers remain private.</p></div>
+    <form method="get" data-question-picker>
+      {% for key in ['date_from','date_to','cbf','group','topic','status','mode'] %}<input type="hidden" name="{{ key }}" value="{{ filters[key] }}">{% endfor %}
+      <label>Package<select name="package" data-package-select><option value="">All questions</option>{% for item in options.packages %}<option value="{{ item.key }}" {{ 'selected' if filters.package == item.key }}>{{ item.title }}</option>{% endfor %}</select></label>
+      <label>Display<select name="view" data-question-view><option value="all" {{ 'selected' if filters.view == 'all' }}>All in selection</option><option value="single" {{ 'selected' if filters.view == 'single' }}>One question</option></select></label>
+      {% if filters.view == 'single' %}<label>Question<select name="question" data-question-select {{ 'disabled' if not questions }}>
+        {% set ns = namespace(section='') %}
+        {% for item in questions %}{% if item.section != ns.section %}{% if not loop.first %}</optgroup>{% endif %}<optgroup label="{{ item.section }}">{% set ns.section = item.section %}{% endif %}<option value="{{ item.id }}" {{ 'selected' if selected_question and selected_question.id == item.id }}>{{ item.source_id }} · {{ item.label }} ({{ item.response_count }})</option>{% if loop.last %}</optgroup>{% endif %}{% endfor %}
+      </select></label>{% endif %}
+      <button class="button button-secondary button-small" type="submit">Show</button>
+    </form>
+  </div>
+  {% if filters.view == 'all' %}
+  <div class="questionnaire-package-summary"><strong>{{ selected_package_title if filters.package else 'All questionnaire questions' }}</strong><span>{{ questions|length }} questions{% if filters.package %} · {{ package_visit_count }} package-scored visits in scope{% else %} · {{ question_sections|length }} sections{% endif %}</span></div>
+  <p class="panel-note">Answer bars use recorded answers only; unanswered and not-applicable questions are excluded.{% if filters.package %} Score rate is points earned divided by points available for scored answers, using the current package rules.{% else %} Select a package to see package-specific question scores and critical failures.{% endif %}</p>
+  {% for section in question_sections %}<section class="questionnaire-question-section"><div class="questionnaire-section-heading"><h3>{{ section.title }}</h3><span>{{ section['items']|length }} questions</span></div><div class="questionnaire-package-grid">{% for item in section['items'] %}{{ question_result(item.question, item.distribution, item.scoring, filters.package != '') }}{% endfor %}</div></section>{% endfor %}
+  {% elif selected_question and distribution %}
+  {{ question_result(selected_question, distribution, selected_scoring, filters.package != '') }}
+  {% else %}<div class="empty-state"><h3>No questionnaire answers</h3><p>Change the package or analysis filters to include submitted questionnaires.</p></div>{% endif %}
+</section>
+
+<section class="questionnaire-results-grid" data-analysis-panel="results">
+  <article class="panel questionnaire-performance">
+    <div class="panel-heading"><div><p class="eyebrow">Training results</p><h2>Performance by training type</h2><p>Each assessment is one beneficiary’s scored training result.</p></div><span class="badge">{{ training_results|length }} types</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Training</th><th>Assessments</th><th>Average</th><th>Pass rate</th><th>Partial</th><th>Failed</th><th>Critical</th></tr></thead><tbody>{% for item in training_results %}<tr><td><a href="{{ url_for('questionnaire_analysis', date_from=filters.date_from, date_to=filters.date_to, cbf=filters.cbf, group=filters.group, topic=item.key, status=filters.status, mode=filters.mode, view=filters.view, package=filters.package) }}"><strong>{{ item.title }}</strong></a><small>{{ item.beneficiaries }} beneficiaries</small></td><td>{{ item.count }}</td><td>{{ item.average }}%</td><td><div class="performance-rate"><strong>{{ item.pass_rate }}%</strong><div class="progress"><span style="width: {{ item.pass_rate }}%"></span></div></div></td><td>{{ item.partial }}</td><td>{{ item.failed }}</td><td><span class="status-pill {{ 'danger' if item.critical else '' }}">{{ item.critical }}</span></td></tr>{% else %}<tr><td colspan="7" class="empty-cell">No scored training results match the selected scope.</td></tr>{% endfor %}</tbody></table></div>
+  </article>
+  <article class="panel questionnaire-performance">
+    <div class="panel-heading"><div><p class="eyebrow">Package results</p><h2>Performance by practice package</h2><p>Packages are scored once per questionnaire visit.</p></div><span class="badge">{{ package_results|length }} packages</span></div>
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Package</th><th>Visits</th><th>Average</th><th>Pass rate</th><th>Partial</th><th>Failed</th><th>Critical</th></tr></thead><tbody>{% for item in package_results %}<tr><td><strong>{{ item.title }}</strong></td><td>{{ item.count }}</td><td>{{ item.average }}%</td><td><div class="performance-rate"><strong>{{ item.pass_rate }}%</strong><div class="progress"><span style="width: {{ item.pass_rate }}%"></span></div></div></td><td>{{ item.partial }}</td><td>{{ item.failed }}</td><td><span class="status-pill {{ 'danger' if item.critical else '' }}">{{ item.critical }}</span></td></tr>{% else %}<tr><td colspan="7" class="empty-cell">No package results match the selected scope. Packages apply to the regenerative-agriculture assessment.</td></tr>{% endfor %}</tbody></table></div>
+  </article>
+</section>
+
+<section class="panel questionnaire-findings" data-analysis-panel="findings"><div class="panel-heading"><div><p class="eyebrow">Critical findings</p><h2>Most frequent reasons for failure</h2><p>A visit can contain more than one finding, so percentages may overlap.</p></div></div>{% if failures %}<div class="questionnaire-finding-grid">{% for item in failures %}<article><span>{{ item.source_id }}</span><p>{{ item.comment }}</p><strong>{{ item.count }} visits <small>{{ item.percent }}%</small></strong></article>{% endfor %}</div>{% else %}<p class="muted">No critical findings match the selected scope.</p>{% endif %}</section>
+
+<section class="panel questionnaire-spider" data-questionnaire-spider data-analysis-panel="spider">
+  <div class="panel-heading"><div><p class="eyebrow">Anonymous score profiles</p><h2>Beneficiary spider chart</h2><p>Every faint line and point represents one anonymous beneficiary. The strong line is the median and the shaded area is the middle 50%.</p></div><div class="spider-controls" role="group" aria-label="Spider chart controls"><button type="button" class="active" data-spider-dataset="training">Training</button><button type="button" data-spider-dataset="package">Package</button><button type="button" class="active" data-spider-lines aria-pressed="true">Show all lines</button></div></div>
+  <div class="spider-layout"><div class="spider-canvas-wrap"><canvas data-spider-canvas role="img" aria-label="Anonymous questionnaire score profiles"></canvas><div class="spider-empty" data-spider-empty hidden>No score profiles match this scope.</div></div><aside data-spider-axis-summary><p>Select an axis below to inspect its aggregate coverage and distribution.</p></aside></div>
+  <div class="spider-axis-buttons" data-spider-axis-buttons></div>
+  <p class="panel-note">Missing scores are omitted rather than treated as zero. “Latest” and “first” use the selected visit basis; “all visits” averages repeat results into one anonymous profile per beneficiary.</p>
+  <script type="application/json" data-spider-data>{{ spider|tojson }}</script>
+</section>
+{% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/questionnaire-analysis.js', v=asset_version) }}" defer></script>{% endblock %}

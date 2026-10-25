@@ -1017,6 +1017,38 @@ def _score_b_item(item_id: str, package: str, answers: dict[str, Any]) -> ItemRe
     raise KeyError(item_id)
 
 
+def score_package_question(question_id: str, package: str, answers: dict[str, Any]) -> ItemResult:
+    """Score one answered question using its package's existing item rules.
+
+    A few visible questions feed a combined scoring item or a package-level
+    critical rule. Questions without their own points return ``points=None``.
+    """
+    if package not in PACKAGE_ITEMS:
+        return ItemResult(None)
+    if question_id in {"b2_1_mulch", "b2_1_living"} and package in {
+        "erosion_water", "soil_cover_fertility",
+    }:
+        expected_cover = "mulch" if question_id == "b2_1_mulch" else "living"
+        if _answer(answers, "b2_cover") != expected_cover:
+            return ItemResult(None)
+        return _score_b_item("b2_detail", package, answers)
+    if question_id == "b3_features" and package == "erosion_water":
+        severe_count = sum([
+            _answer(answers, "b3_1_rills") == "deep",
+            _answer(answers, "b3_2_roots") == "widespread",
+            _answer(answers, "b3_3_soil") == "ridge",
+        ])
+        return ItemResult(None, critical=severe_count >= 2)
+    if question_id not in PACKAGE_ITEMS[package]:
+        return ItemResult(None)
+    result = _score_b_item(question_id, package, answers)
+    if question_id == "b5_preparation" and package in {
+        "erosion_water", "soil_cover_fertility",
+    } and _answer(answers, question_id) == "fully_tilled":
+        return ItemResult(result.points, critical=True)
+    return result
+
+
 def _result(points: float, available: float, critical: bool) -> dict[str, Any]:
     score = round((points / available * 100) if available else 0, 1)
     if critical:

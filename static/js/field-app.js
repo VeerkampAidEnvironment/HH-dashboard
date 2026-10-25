@@ -7,14 +7,17 @@
 
   const config = JSON.parse(configNode.textContent);
   const DB_NAME = "arfsa-ae-field-app";
-  const DB_VERSION = 3;
+  const DB_VERSION = 4;
   const SYNC_BATCH_SIZE = 5;
+  const SYNC_MAX_BYTES = 512 * 1024;
   const RECOVERY_PAUSE_KEY = "arfsa-field-recovery-paused";
   const environment = config.environment || "live";
   let fieldPackage = null;
   let currentCbf = config.assignedCbf || "";
   let outbox = [];
   let savedResults = [];
+  let photoOutbox = [];
+  let retryTimer = null;
   let selectedResultId = null;
   let selectedFarmerId = null;
   let capturedLocation = null;
@@ -24,6 +27,16 @@
   let saving = false;
   let storageReady = false;
   let focusedVisit = false;
+  let restoringDraft = false;
+  let draftWrites = Promise.resolve();
+  let draftWritePending = 0;
+  let draftError = false;
+  let editingLease = null;
+  let editingRequest = null;
+  let activeDraftId = null;
+  let ctDraftId = null;
+  const completedDrafts = new Set();
+  const channel = typeof BroadcastChannel === "function" ? new BroadcastChannel("arfsa-field-data") : null;
   const unfinishedForms = new Set();
 
   const $ = (selector, scope = root) => scope.querySelector(selector);
@@ -54,6 +67,9 @@
       if (!db.objectStoreNames.contains("meta")) db.createObjectStore("meta", { keyPath: "key" });
       if (!db.objectStoreNames.contains("packagesV2")) db.createObjectStore("packagesV2", { keyPath: "key" });
       if (!db.objectStoreNames.contains("followupResults")) db.createObjectStore("followupResults", { keyPath: "id" });
+      for (const name of ["drafts", "archive", "photoOutbox"]) {
+        if (!db.objectStoreNames.contains(name)) db.createObjectStore(name, { keyPath: "id" });
+      }
     };
     request.onsuccess = () => {
       request.result.onversionchange = () => request.result.close();
@@ -66,7 +82,7 @@
   const dbRequest = async (storeName, mode, operation) => {
     const db = await dbPromise;
     return new Promise((resolve, reject) => {
-      const transaction = db.transaction(storeName, mode);
+      const transaction = mode === "readwrite" ? writeTransaction(db, storeName) : db.transaction(storeName, mode);
       const store = transaction.objectStore(storeName);
       const request = operation(store);
       // A successful request can still be rolled back. Only report a save after
@@ -76,15 +92,167 @@
       request.onerror = () => reject(request.error);
     });
   };
+  const writeTransaction = (db, stores) => {
+    try { return db.transaction(stores, "readwrite", { durability: "strict" }); }
+    catch (error) {
+      if (!(error instanceof TypeError)) throw error;
+      return db.transaction(stores, "readwrite");
+    }
+  };
   const getStored = (store, key) => dbRequest(store, "readonly", (target) => target.get(key));
   const getAllStored = (store) => dbRequest(store, "readonly", (target) => target.getAll());
   const putStored = (store, value) => dbRequest(store, "readwrite", (target) => target.put(value));
   const packageKey = (cbf) => `${environment}::${cbf}`;
   const metaKey = (key) => `${environment}::${key}`;
 
+  // Retain the same draft ID until its final save commits. A crash/retry must
+  // not turn one visit into two submissions or resurrect a completed draft.
+  const draftKey = (type) => `${environment}::${currentCbf}::${type}`;
+  const formFor = (type) => $(type === "followup" ? "[data-followup-form]" : "[data-ct-form]");
+  const draftStatus = (message, error = false) => {
+    const node = $("[data-draft-status]");
+    if (!node) return;
+    node.hidden = false;
+    node.textContent = message;
+    node.classList.toggle("field-outbox-error", error);
+  };
+  const snapshotDraft = (type) => {
+    const form = formFor(type);
+    const values = $$('input[name], select[name], textarea[name]', form)
+      .filter((input) => input.type !== "file" && input.name !== "csrf_token")
+      .map((input) => ({ name: input.name, type: input.type, value: input.value, checked: input.checked }));
+    const photos = $$("[data-photo-picker]", form).map((picker) => ({
+      question: picker.closest("[data-survey-question]")?.dataset.surveyQuestion,
+      files: picker.arfsaPhotoPicker?.draftFiles || [],
+    }));
+    const controls = $("[data-followup-questionnaires]");
+    return { id: draftKey(type), submissionId: type === "followup" ? activeDraftId : (ctDraftId ||= submissionId()),
+      type, cbf: currentCbf, environment, recordId: selectedFarmerId, values, photos,
+      editors: $$('[data-draft-editor-for]', form).map((input) => ({ name: input.dataset.draftEditorFor, value: input.value, open: !input.closest('.survey-inline-editor').hidden })),
+      package: type === "followup" ? fieldPackage : null,
+      attendees: type === "centralized" ? $$("[data-ct-topics] input:checked").map((input) => `${input.dataset.recordId}::${input.dataset.topic}`) : [],
+      geoLocation: capturedLocation, updatedAt: new Date().toISOString(),
+      section: type === "followup" ? $("[data-section]:not([hidden])", controls)?.dataset.section : null,
+      final: type === "followup" && Boolean($(".field-survey-finalize:not([hidden])", controls)),
+    };
+  };
+  const saveDraft = (type) => {
+    if (restoringDraft || !storageReady || !currentCbf || !unfinishedForms.has(formFor(type))) return draftWrites;
+    const snapshot = snapshotDraft(type); // Capture now, before another UI change.
+    draftWritePending += 1;
+    draftStatus("Saving draft on this tablet…");
+    draftWrites = draftWrites.catch(() => {}).then(async () => {
+      if (snapshot.submissionId && completedDrafts.has(snapshot.submissionId)) return;
+      await putStored("drafts", snapshot);
+      draftError = false;
+      if (draftWritePending === 1) draftStatus("Draft saved on this tablet.");
+    }).catch(() => {
+      draftError = true;
+      draftStatus("Draft NOT saved. Storage may be full. Keep this app open and export your saved data before freeing space. Do not clear site data.", true);
+    }).finally(() => { draftWritePending -= 1; });
+    return draftWrites;
+  };
+  const restoreDraft = async (type) => {
+    const draft = await getStored("drafts", draftKey(type));
+    if (!draft) return;
+    restoringDraft = true;
+    try {
+      if (type === "followup") {
+        // Use the exact questionnaire/worklist snapshot that collected the
+        // answers, even if eligibility or questionnaire definitions changed.
+        if (draft.package) fieldPackage = draft.package;
+        selectFarmer(draft.recordId);
+        activeDraftId = draft.submissionId || submissionId();
+      } else ctDraftId = draft.submissionId || submissionId();
+      const form = formFor(type);
+      const byName = new Map();
+      for (const value of draft.values || []) {
+        if (!byName.has(value.name)) byName.set(value.name, []);
+        byName.get(value.name).push(value);
+      }
+      for (const picker of $$("[data-household-input-name]", form)) {
+        picker.arfsaRestoreHousehold?.((byName.get(picker.dataset.householdInputName) || []).filter((item) => item.checked).map((item) => item.value));
+      }
+      for (const [name, values] of byName) {
+        const inputs = $$('[name]', form).filter((input) => input.name === name && input.type !== "file");
+        if (inputs[0]?.type === "hidden" && inputs[0].closest("[data-ranking-list]")) {
+          const list = inputs[0].closest("[data-ranking-list]");
+          for (const value of values) {
+            const input = inputs.find((control) => control.value === value.value);
+            if (input) list.append(input.closest("[data-ranking-item]"));
+          }
+        } else inputs.forEach((input, index) => {
+          const value = input.type === "radio" || input.type === "checkbox"
+            ? values.find((item) => item.value === input.value) : values[index];
+          if (!value) return;
+          if (input.type === "radio" || input.type === "checkbox") input.checked = value.checked;
+          else input.value = value.value;
+        });
+      }
+      for (const input of $$('[data-prefill-input]', form)) {
+        const label = input.closest('.field-readonly-value')?.querySelector('[data-prefill-label]');
+        if (label) label.textContent = input.value || 'Not recorded';
+      }
+      for (const editor of draft.editors || []) {
+        const input = $$('[data-draft-editor-for]', form).find((node) => node.dataset.draftEditorFor === editor.name);
+        if (!input) continue;
+        if (editor.open) input.closest('.field-readonly-value')?.querySelector('button')?.click();
+        input.value = editor.value;
+      }
+      $$("[data-gps-tracker]", form).forEach((tracker) => tracker.restoreDraft?.());
+      if (type === "centralized") {
+        $$("[data-ct-topics] input[type=checkbox]").forEach((input) => {
+          input.checked = (draft.attendees || []).includes(`${input.dataset.recordId}::${input.dataset.topic}`);
+        });
+        updateCtSelectionCount();
+      } else {
+        capturedLocation = draft.geoLocation;
+        updateLocationStatus();
+        const container = $("[data-followup-questionnaires]");
+        for (const photo of draft.photos || []) {
+          const picker = $$("[data-photo-picker]", container).find((node) => node.closest("[data-survey-question]")?.dataset.surveyQuestion === photo.question);
+          picker?.arfsaPhotoPicker?.restore(photo.files);
+        }
+        updateFieldSurveyConditions(container);
+        const sections = $$("[data-section]", container);
+        sections.forEach((section) => { section.hidden = draft.final || section.dataset.section !== draft.section; section.open = !section.hidden; });
+        if (draft.final) {
+          const finalize = $(".field-survey-finalize", container);
+          $$(".field-question-photos", container).forEach((node) => { node.classList.remove("survey-guide-hidden"); finalize.append(node); });
+          finalize.hidden = false;
+          $("[data-followup-save]").hidden = false;
+        }
+        openPane("followup");
+      }
+      unfinishedForms.add(form);
+      draftStatus("Your unfinished draft was restored from this tablet. Complete and save it to upload.");
+    } finally { restoringDraft = false; }
+  };
+
+  const checkStorage = async () => {
+    const node = $("[data-storage-status]");
+    if (!node) return;
+    try {
+      const persistent = await navigator.storage?.persisted?.();
+      const granted = persistent || await navigator.storage?.persist?.();
+      const estimate = await navigator.storage?.estimate?.();
+      const low = estimate?.quota && estimate.quota - estimate.usage < 100 * 1024 * 1024;
+      node.textContent = low ? "Storage is running low. Connect and upload, and keep an independent backup. Never clear this site's data."
+        : granted ? "Protected browser storage enabled. Keep this browser's site data; offline-only work still needs a backup."
+        : "Browser storage protection is not confirmed. Keep site data, upload regularly and maintain an independent backup.";
+      node.classList.toggle("field-outbox-error", Boolean(low));
+    } catch (_) { node.textContent = "Storage protection could not be checked. Do not clear site data; upload regularly."; }
+  };
+
   const recoveryPaused = () => {
     try { return localStorage.getItem(RECOVERY_PAUSE_KEY) === "1"; }
     catch (_) { return false; }
+  };
+  const transport = window.arfsaFieldTransport(config, recoveryPaused);
+  const currentPhotos = () => photoOutbox.filter((item) => item.cbf === currentCbf && item.environment === environment);
+  const scheduleRetry = () => {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(() => { if (navigator.onLine && !document.hidden) synchronize(); }, 60000);
   };
 
   const alertUser = (message, tone = "info") => {
@@ -146,6 +314,7 @@
           capturedAt: new Date(position.timestamp).toISOString(),
         };
         unfinishedForms.add($("[data-followup-form]"));
+        saveDraft("followup");
         button.disabled = false;
         updateLocationStatus();
         alertUser("Current location added to this follow-up.", "success");
@@ -189,8 +358,15 @@
   const refreshCounts = () => {
     const items = currentOutbox();
     const paused = recoveryPaused();
+    const photos = currentPhotos().reduce((total, item) => total + item.photos.length, 0);
     const recoveryNotice = $("[data-recovery-notice]");
     if (recoveryNotice) recoveryNotice.hidden = !paused;
+    const other = outbox.length - items.length;
+    const contextNotice = $("[data-other-saved]");
+    if (contextNotice) {
+      contextNotice.hidden = !other;
+      contextNotice.textContent = `${other} other saved entries exist in this browser under a different CBF or mode. They have not been deleted. Ask an administrator before switching accounts or clearing data.`;
+    }
     $$('[data-summary-pending], [data-pending-badge]').forEach((node) => { node.textContent = items.length; });
     $("[data-summary-pending-label]").textContent = "saved here · server not confirmed";
     const summary = $("[data-transfer-summary]");
@@ -200,6 +376,7 @@
     summary.dataset.state = errors || failed ? "attention" : items.length ? "pending" : "complete";
     $("[data-transfer-title]").textContent = items.length
       ? `${items.length} saved ${items.length === 1 ? "entry still needs" : "entries still need"} to reach the server`
+      : photos ? `Answers uploaded · ${photos} ${photos === 1 ? "photo still waiting" : "photos still waiting"}`
       : "No saved entries waiting to send";
     $("[data-transfer-detail]").textContent = paused
       ? "Uploads are paused in this browser. Open recovery mode to back up saved entries, then explicitly resume uploads."
@@ -211,7 +388,7 @@
       : `For ${currentCbf || "the selected CBF"}${environment === "test" ? " in testing mode" : ""}. Follow-up save receipts remain in Results.`;
     $("[data-transfer-review]").hidden = !items.length;
     $$('[data-sync-now]').forEach((button) => {
-      button.disabled = paused || syncing || !navigator.onLine || !items.length;
+      button.disabled = paused || syncing || !navigator.onLine || (!items.length && !photos);
       button.textContent = paused ? "Uploads paused for recovery" : syncing ? "Sending to server…" : "Synchronize now";
     });
   };
@@ -296,6 +473,10 @@
 
   const prepareTablet = async ({ quiet = false } = {}) => {
     if (root.inert || preparing) return false;
+    if (unfinishedForms.size || saving) {
+      if (!quiet) alertUser("Finish and save your current entry before refreshing prepared field data. Its draft remains on this tablet.", "warning");
+      return false;
+    }
     if (syncing && !quiet) {
       alertUser("Wait for synchronization to finish before preparing another CBF.", "warning");
       return false;
@@ -318,6 +499,7 @@
     try {
       const response = await fetch(`${config.bootstrapUrl}?cbf=${encodeURIComponent(cbf)}`, {
         credentials: "same-origin",
+        signal: AbortSignal.timeout(30000),
         headers: { Accept: "application/json", "X-ARFSA-Environment": environment },
       });
       const payload = await response.json().catch(() => ({}));
@@ -342,7 +524,10 @@
   const renderCentralizedTopics = () => {
     if (!fieldPackage) return;
     const container = $("[data-ct-topics]");
+    // A background upload or tab switch must not recreate active checkboxes.
+    if (unfinishedForms.has($("[data-ct-form]")) && container.children.length) return;
     const group = $("[data-ct-group]").value;
+    container.dataset.group = group;
     const claimed = queuedCtKeys();
     container.replaceChildren();
     fieldPackage.topics.forEach((topic, topicIndex) => {
@@ -370,6 +555,7 @@
           boxes.forEach((box) => { box.checked = shouldCheck; });
           unfinishedForms.add($("[data-ct-form]"));
           updateCtSelectionCount();
+          saveDraft("centralized");
           selectAll.textContent = shouldCheck ? "Clear" : "Select all";
         });
         toolbar.append(selectAll);
@@ -499,10 +685,12 @@
     } else if (question.type === "readonly") {
       const value = create("div", "field-readonly-value");
       const label = create("strong", "", prefill || "Not recorded");
+      label.dataset.prefillLabel = "";
       const note = create("small", "", "Filled from the beneficiary database");
       const input = document.createElement("input");
       input.type = "hidden";
       input.name = name;
+      input.dataset.prefillInput = "";
       input.value = prefill;
       value.append(label, note, input);
       if (question.editable) {
@@ -524,6 +712,7 @@
           editorInput.type = question.id === "a8_contact" ? "tel" : "text";
         }
         editorInput.value = prefill;
+        editorInput.dataset.draftEditorFor = name;
         editorInput.setAttribute("aria-label", `Edit ${question.label}`);
         const saveButton = create("button", "button button-primary button-small", "Save");
         const cancelButton = create("button", "button button-ghost button-small", "Cancel");
@@ -542,6 +731,7 @@
           input.value = editorInput.value.trim();
           label.textContent = input.value || "Not recorded";
           closeEditor();
+          input.dispatchEvent(new Event("input", { bubbles: true }));
         });
         cancelButton.addEventListener("click", closeEditor);
         editorInput.addEventListener("keydown", (event) => {
@@ -597,12 +787,18 @@
         watchId = null;
         input.value = points.length ? JSON.stringify({ points }) : "";
         renderGps();
+        input.dispatchEvent(new Event("input", { bubbles: true }));
+      };
+      tracker.restoreDraft = () => {
+        try { points = JSON.parse(input.value || '{}').points || []; } catch (_) { points = []; }
+        renderGps();
       };
       startButton.addEventListener("click", () => {
         if (!window.isSecureContext || !("geolocation" in navigator)) {
           alertUser("GPS tracking requires HTTPS and enabled location services.", "warning");
           return;
         }
+        if (points.length && !confirm("Replace the saved plot boundary with a new track?")) return;
         points = [];
         input.value = "";
         watchId = navigator.geolocation.watchPosition((position) => {
@@ -614,7 +810,9 @@
           if (distanceFromLastPoint(point) < 4) return;
           points.push(point);
           capturedLocation = { ...point };
+          input.value = JSON.stringify({ points });
           renderGps();
+          input.dispatchEvent(new Event("input", { bubbles: true }));
         }, (error) => {
           stopGps();
           alertUser(error.code === 1 ? "Location permission was declined." : "The plot boundary could not be tracked.", "warning");
@@ -622,7 +820,7 @@
         renderGps();
       });
       stopButton.addEventListener("click", stopGps);
-      clearButton.addEventListener("click", () => { points = []; input.value = ""; capturedLocation = null; renderGps(); });
+      clearButton.addEventListener("click", () => { points = []; input.value = ""; capturedLocation = null; renderGps(); input.dispatchEvent(new Event("input", { bubbles: true })); });
       actions.append(startButton, stopButton, clearButton);
       tracker.append(input, status, actions);
       wrap.append(tracker);
@@ -748,7 +946,9 @@
   };
 
   const selectFarmer = (farmerId) => {
+    if (selectedFarmerId && !restoringDraft && unfinishedForms.has($("[data-followup-form]"))) return;
     selectedFarmerId = farmerId;
+    activeDraftId = submissionId();
     unfinishedForms.add($("[data-followup-form]"));
     renderFarmerList();
     const farmer = dueFarmers().find((item) => item.id === farmerId);
@@ -853,6 +1053,7 @@
           $("[data-followup-save]").hidden = false;
           finalize.scrollIntoView({ behavior: "smooth", block: "center" });
         }
+        saveDraft("followup");
       });
       actions.append(nextButton);
       const questionNodes = $$('[data-survey-question]', questions);
@@ -886,6 +1087,7 @@
         const position = pages.findIndex((node) => node.dataset.surveyQuestion === currentQuestionId);
         if (position > 0) currentQuestionId = pages[position - 1].dataset.surveyQuestion;
         refreshQuestionGuide();
+        saveDraft("followup");
       });
       nextQuestion.addEventListener("click", () => {
         const active = questionNodes.filter((node) => !node.hidden);
@@ -895,6 +1097,7 @@
         if (!visiblePage.every((node) => validateFieldGuideQuestion(node, container))) return;
         if (position >= 0 && position < pages.length - 1) currentQuestionId = pages[position + 1].dataset.surveyQuestion;
         refreshQuestionGuide();
+        saveDraft("followup");
       });
       details.refreshQuestionGuide = refreshQuestionGuide;
       details.append(summary, questions, guide, actions);
@@ -917,6 +1120,7 @@
     $("[data-followup-save]").hidden = true;
     $("[data-followup-selection]").textContent = `${farmer.availableFollowups.length} ${farmer.availableFollowups.length === 1 ? "topic" : "topics"} due for ${farmer.name}`;
     container.scrollIntoView({ behavior: "smooth", block: "start" });
+    saveDraft("followup");
   };
 
   const surveyValue = (container, questionId) => {
@@ -1109,20 +1313,36 @@
   };
 
   const queueSubmission = async (submission) => {
+    await draftWrites;
+    const draftId = draftKey(submission.type === "followup" ? "followup" : "centralized");
     if (submission.type === "followup") {
       const localResult = localResultFor(submission);
       const db = await dbPromise;
       // Save the visit and its result together so either both survive or neither
       // is reported as saved if storage is full or a transaction is interrupted.
       await new Promise((resolve, reject) => {
-        const transaction = db.transaction(["outbox", "followupResults"], "readwrite");
+        const transaction = writeTransaction(db, ["outbox", "followupResults", "drafts"]);
         transaction.objectStore("outbox").put(submission);
         transaction.objectStore("followupResults").put(localResult);
+        transaction.objectStore("drafts").delete(draftId);
         transaction.oncomplete = resolve;
         transaction.onabort = () => reject(transaction.error || new Error("Visit could not be saved."));
       });
       savedResults.push(localResult);
-    } else await putStored("outbox", submission);
+    } else {
+      const db = await dbPromise;
+      await new Promise((resolve, reject) => {
+        const tx = writeTransaction(db, ["outbox", "drafts"]);
+        tx.objectStore("outbox").put(submission);
+        tx.objectStore("drafts").delete(draftId);
+        tx.oncomplete = resolve;
+        tx.onabort = () => reject(tx.error || new Error("Entry could not be saved."));
+      });
+    }
+    completedDrafts.add(submission.id);
+    draftError = false;
+    channel?.postMessage("changed");
+    draftStatus("Completed entry saved on this tablet. It stays here until the server confirms receipt.");
     // Once committed, do not let a subsequent read failure suggest saving again.
     outbox.push(submission);
     refreshCounts();
@@ -1166,7 +1386,7 @@
     if (!form.reportValidity()) return;
     const topics = new Set(entries.map((entry) => entry.topic));
     await queueSubmission({
-      id: submissionId(),
+      id: ctDraftId || submissionId(),
       type: "centralized",
       environment,
       cbf: currentCbf,
@@ -1178,6 +1398,7 @@
       summary: `${topics.size} ${topics.size === 1 ? "topic" : "topics"} · ${new Set(entries.map((entry) => entry.recordId)).size} beneficiaries`,
     });
     unfinishedForms.delete(form);
+    ctDraftId = null;
     renderCentralizedTopics();
     alertUser("Centralized training saved safely on this tablet.", "success");
     openPane("home");
@@ -1212,7 +1433,7 @@
       return;
     }
     const followupSubmission = {
-      id: submissionId(),
+      id: activeDraftId || submissionId(),
       type: "followup",
       environment,
       cbf: currentCbf,
@@ -1250,6 +1471,8 @@
   };
 
   const uploadState = (item) => {
+    if (item.status === "synchronized" && item.photosPending) return { tone: "complete", label: "Answers confirmed by server",
+      detail: `The questionnaire data is on the server. ${item.photosPending} photo(s) remain saved on this tablet and waiting to upload separately.` };
     if (item.status === "synchronized") return { tone: "complete", label: "Confirmed by server",
       detail: item.synchronizedAt ? `Confirmed ${formatDateTime(item.synchronizedAt)}. Nothing more to upload for this visit.` : "Received by the server. Nothing more to upload for this visit." };
     if (sendingIds.has(item.id)) return { tone: "pending", label: "Sending to server…",
@@ -1274,7 +1497,7 @@
     icon.setAttribute("aria-hidden", "true");
     const copy = create("div");
     copy.append(create("p", "eyebrow", environment === "test" ? "Practice follow-up saved" : "Follow-up saved"),
-      create("h2", "", complete ? "Saved on this tablet and server" : "Saved on this tablet"),
+      create("h2", "", complete ? visit.photosPending ? "Answers saved on this tablet and server" : "Saved on this tablet and server" : "Saved on this tablet"),
       create("p", "", `${visit.beneficiaryName} · Visit date ${visit.eventDate}`));
     title.append(icon, copy);
     receipt.append(title);
@@ -1286,21 +1509,22 @@
     server.append(create("strong", "", `2. ${state.label}`), create("p", "", state.detail));
     steps.append(local, server);
     receipt.append(steps);
+    if (visit.photosPending) receipt.append(create("p", "field-outbox-error", `Questionnaire answers are confirmed on the server. ${visit.photosPending} photo(s) remain saved on this tablet and will upload separately. Keep the app open or retry later.`));
     const contents = ["Survey answers", ...(visit.photoCount ? [`${visit.photoCount} ${visit.photoCount === 1 ? "photo" : "photos"}`] : []),
       ...(visit.hasLocation ? ["GPS location"] : [])].join(" · ");
-    receipt.append(create("p", "field-save-contents", `${complete ? "Sent to server" : "Saved and queued to send"}: ${contents}.`));
+    receipt.append(create("p", "field-save-contents", `${complete && visit.photosPending ? "Answers sent; photos saved here and queued separately" : complete ? "Sent to server" : "Saved and queued to send"}: ${contents}.`));
     if (visit.topics?.length) receipt.append(create("p", "field-save-contents", `Training types: ${visit.topics.join(" · ")}`));
     if (!complete) receipt.append(create("p", "field-save-next", state.tone === "attention"
       ? "You do not need to enter this visit again. Check the message above, then try Synchronize now when connected. Keep this saved entry until the server confirms it."
       : "Back at the office: connect and open this app to upload automatically, or press Synchronize now. Keep it open until the server confirms receipt."));
     if (!complete) receipt.append(create("p", "field-save-contents", "Until then, keep this browser's site data so your saved entries remain available."));
     const actions = create("div", "field-save-actions");
-    if (!complete) {
+    if (!complete || visit.photosPending) {
       const sync = create("button", "button button-primary", syncing ? "Sending to server…" : "Synchronize now");
       sync.type = "button";
       sync.disabled = syncing || !navigator.onLine;
       sync.addEventListener("click", () => synchronize());
-      const pending = create("button", "button button-secondary", `View pending entries (${currentOutbox().length})`);
+      const pending = create("button", "button button-secondary", `View pending entries (${currentOutbox().length + currentPhotos().length})`);
       pending.type = "button";
       pending.addEventListener("click", () => openPane("pending"));
       actions.append(sync);
@@ -1314,7 +1538,7 @@
     if (!focusedVisit) return;
     const finish = create("section", "field-sticky-save field-visit-finish");
     const complete = visit.status === "synchronized";
-    finish.append(create("span", "", complete ? "Saved on this device and confirmed by the server."
+    finish.append(create("span", "", complete ? visit.photosPending ? "Answers confirmed by server. Photos remain saved on this device and will upload separately." : "Saved on this device and confirmed by the server."
       : "Saved on this device. Your visit will stay in Pending until the server confirms it."));
     const button = create("button", "button button-primary", "Finish and return to Field App");
     button.type = "button";
@@ -1329,7 +1553,7 @@
     const visits = savedResults.filter((item) => item.cbf === currentCbf && item.environment === environment)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     container.replaceChildren();
-    select.replaceChildren(...visits.map((item) => new Option(`${item.eventDate} · ${item.beneficiaryName} · ${item.status === "synchronized" ? "On server" : item.status === "error" || item.syncError ? "Upload needs attention" : "Tablet only"}`, item.id)));
+    select.replaceChildren(...visits.map((item) => new Option(`${item.eventDate} · ${item.beneficiaryName} · ${item.status === "synchronized" ? item.photosPending ? "Answers on server · photos waiting" : "On server" : item.status === "error" || item.syncError ? "Upload needs attention" : "Tablet only"}`, item.id)));
     select.closest("label").hidden = !visits.length;
     if (!visits.length) {
       container.append(create("p", "panel field-empty", "Save a follow-up to see its results here, even without internet."));
@@ -1416,7 +1640,14 @@
     homeList.replaceChildren();
     $("[data-home-saved]").hidden = !items.length;
     list.replaceChildren();
+    for (const queued of currentPhotos()) {
+      const card = create("article", "panel field-outbox-card");
+      card.append(create("h3", "", "Answers uploaded · photos waiting"),
+        create("p", "", `${queued.photos.length} photo(s) remain saved on this tablet. ${queued.error || "They will upload separately without delaying questionnaire data."}`));
+      list.append(card);
+    }
     if (!items.length) {
+      if (currentPhotos().length) return;
       const empty = create("div", "panel field-outbox-empty");
       empty.append(create("div", "field-safety-icon", "✓"), create("h2", "", "No saved entries waiting to send"), create("p", "", `No pending entries for ${currentCbf || "the selected CBF"}. Follow-up save receipts are available in Results.`));
       list.append(empty);
@@ -1444,10 +1675,11 @@
       discard.disabled = syncing;
       discard.addEventListener("click", async () => {
         if (syncing) return;
-        if (!confirm("Discard this saved copy from the device? Server receipt has not been confirmed. If it has not reached the server, this entry will be lost.")) return;
+        if (!confirm("Remove this entry from the upload queue? A full copy will remain in the tablet archive; it will not be uploaded automatically.")) return;
         const db = await dbPromise;
         await new Promise((resolve, reject) => {
-          const transaction = db.transaction(["outbox", "followupResults"], "readwrite");
+          const transaction = writeTransaction(db, ["outbox", "followupResults", "archive"]);
+          transaction.objectStore("archive").put({ ...item, archiveState: "removed", archivedAt: new Date().toISOString() });
           transaction.objectStore("outbox").delete(item.id);
           transaction.objectStore("followupResults").delete(item.id);
           transaction.oncomplete = resolve;
@@ -1483,12 +1715,44 @@
     return value;
   };
 
+  const synchronizePhotos = async (tabletId, cbf, attemptedIds) => {
+    for (const queued of currentPhotos()) {
+      try {
+        const archive = await getStored("archive", queued.id);
+        if (!archive) throw new Error("The original photo archive is unavailable. Contact an administrator; do not clear site data.");
+        for (const manifest of [...queued.photos]) {
+          if (currentOutbox().some((item) => !attemptedIds.has(item.id))) return;
+          await transport.sendPhoto(archive, manifest, { cbf, environment, deviceId: tabletId });
+          if (recoveryPaused()) return;
+          const remaining = queued.photos.filter((item) => item.question !== manifest.question || item.slot !== manifest.slot);
+          const local = savedResults.find((visit) => visit.id === queued.id);
+          const db = await dbPromise;
+          await new Promise((resolve, reject) => {
+            const tx = writeTransaction(db, ["photoOutbox", "followupResults"]);
+            if (remaining.length) tx.objectStore("photoOutbox").put({ ...queued, photos: remaining, error: "" });
+            else tx.objectStore("photoOutbox").delete(queued.id);
+            if (local) tx.objectStore("followupResults").put({ ...local, photosPending: remaining.length });
+            tx.oncomplete = resolve;
+            tx.onabort = () => reject(tx.error || new Error("Photo receipt could not be stored. Its original copy is still retained."));
+          });
+          queued.photos = remaining;
+        }
+      } catch (error) {
+        if (recoveryPaused()) return;
+        await putStored("photoOutbox", { ...queued, error: error.message });
+        if (error.retryable) scheduleRetry();
+      }
+    }
+    photoOutbox = await getAllStored("photoOutbox");
+    savedResults = await getAllStored("followupResults");
+  };
+
   const synchronize = async () => {
     if (recoveryPaused()) { refreshCounts(); return; }
     if (syncing || root.inert) return;
     const syncCbf = currentCbf;
     const pending = currentOutbox();
-    if (!pending.length) {
+    if (!pending.length && !currentPhotos().length) {
       alertUser("No saved entries are waiting to send for this CBF.", "success");
       return;
     }
@@ -1504,27 +1768,31 @@
     let rejected = 0;
     try {
       const tabletId = await deviceId();
-      for (let offset = 0; offset < pending.length; offset += SYNC_BATCH_SIZE) {
+      await transport.refreshSession();
+      const prepared = await Promise.all(pending.map((item) => transport.prepare(item)));
+      for (let offset = 0; offset < pending.length;) {
         if (recoveryPaused()) throw new Error("Uploads paused for recovery.");
-        const batch = pending.slice(offset, offset + SYNC_BATCH_SIZE);
+        let end = offset + 1;
+        let bytes = prepared[offset].bytes;
+        while (end < pending.length && end - offset < SYNC_BATCH_SIZE && bytes + prepared[end].bytes <= SYNC_MAX_BYTES) bytes += prepared[end++].bytes;
+        const batch = pending.slice(offset, end);
+        const encoded = prepared.slice(offset, end);
+        offset = end;
         batch.forEach((item) => sendingIds.add(item.id));
         renderResults();
         renderOutbox();
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 30000);
-        try {
-          const response = await fetch(config.syncUrl, {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "Content-Type": "application/json", "X-CSRF-Token": config.csrfToken, Accept: "application/json" },
-            body: JSON.stringify({ cbf: syncCbf, environment, deviceId: tabletId, submissions: batch }),
-            signal: controller.signal,
-          });
-          const payload = await response.json().catch(() => ({}));
-          if (response.status === 401) throw new Error("Your sign-in has expired. Sign in online, then reopen the Field App before synchronizing.");
-          if (response.status === 400 && !payload.error) throw new Error("Your sign-in needs refreshing. Sign in online, then reopen the Field App before synchronizing.");
-          if (!response.ok || !Array.isArray(payload.results) || payload.results.length !== batch.length) {
+        {
+          const payload = await transport.send(encoded, { cbf: syncCbf, environment, deviceId: tabletId });
+          if (!Array.isArray(payload.results) || payload.results.length !== batch.length || new Set(payload.results.map((item) => item.id)).size !== batch.length) {
             throw new Error(payload.error || "The server did not confirm this batch. Try Synchronize now again.");
+          }
+          // Validate every receipt before moving any original out of Pending.
+          for (const result of payload.results) {
+            const index = batch.findIndex((item) => item.id === result.id);
+            if (index < 0 || (["accepted", "duplicate"].includes(result.status)
+                && (!Number.isSafeInteger(result.eventId) || result.eventId <= 0 || result.payloadHash !== encoded[index].hash))) {
+              throw new Error("Invalid server receipt. Your original entries remain saved; contact an administrator before retrying.");
+            }
           }
           let batchAccepted = 0;
           for (const result of payload.results) {
@@ -1533,20 +1801,24 @@
             if (!item || !sendingIds.has(result.id)) throw new Error("The server returned an invalid confirmation. Try Synchronize now again.");
             const localResult = savedResults.find((visit) => visit.id === result.id);
             if (result.status === "accepted" || result.status === "duplicate") {
+              const photos = encoded[batch.findIndex((entry) => entry.id === item.id)].photos;
               const confirmed = localResult && { ...localResult, status: "synchronized", synchronizedAt: new Date().toISOString(),
-                eventId: result.eventId, error: "", syncError: "", outcome: result.outcome || localResult.outcome };
+                eventId: result.eventId, photosPending: photos.length, error: "", syncError: "", outcome: result.outcome || localResult.outcome };
               // Update the receipt and queue together: a server confirmation must
               // never leave a visit simultaneously marked as waiting to send.
               const db = await dbPromise;
               await new Promise((resolve, reject) => {
-                const transaction = db.transaction(["outbox", "followupResults"], "readwrite");
+                const transaction = writeTransaction(db, ["outbox", "followupResults", "archive", "photoOutbox"]);
                 if (confirmed) transaction.objectStore("followupResults").put(confirmed);
+                transaction.objectStore("archive").put({ ...item, eventId: result.eventId, archiveState: "synchronized", archivedAt: new Date().toISOString() });
+                if (photos.length) transaction.objectStore("photoOutbox").put({ id: item.id, cbf: item.cbf, environment, eventId: result.eventId, photos });
                 transaction.objectStore("outbox").delete(result.id);
                 transaction.oncomplete = resolve;
                 transaction.onabort = () => reject(transaction.error || new Error("Server confirmation could not be stored. Try synchronizing again."));
               });
               if (confirmed) savedResults = savedResults.map((visit) => visit.id === result.id ? confirmed : visit);
               outbox = outbox.filter((entry) => entry.id !== result.id);
+              if (!unfinishedForms.size) $("[data-draft-status]")?.setAttribute("hidden", "");
               applySynchronizedSubmission(item);
               accepted += 1;
               batchAccepted += 1;
@@ -1567,21 +1839,24 @@
           if (batchAccepted && fieldPackage) await putStored("packagesV2", { key: packageKey(syncCbf), package: fieldPackage });
           outbox = await getAllStored("outbox");
           savedResults = await getAllStored("followupResults");
+          photoOutbox = await getAllStored("photoOutbox");
           renderResults();
           refreshCounts();
           renderOutbox();
-        } finally {
-          clearTimeout(timeout);
         }
       }
       renderResults();
       refreshCounts();
       renderOutbox();
+      // All visit answers go first. Photos are a separate, retryable phase;
+      // attachment failure cannot roll back or block another visit's answers.
+      await synchronizePhotos(tabletId, syncCbf, new Set(pending.map((item) => item.id)));
       if (accepted) await prepareTablet({ quiet: true });
       renderCentralizedTopics();
       renderFarmerList();
       const remaining = currentOutbox().length;
       if (remaining) alertUser(`${accepted} confirmed by server; ${remaining} still to send${rejected ? `, including ${rejected} needing attention` : ""}. Open Pending for details.`, "warning");
+      else if (currentPhotos().length) alertUser("Questionnaire answers are uploaded. Some photos are still saved on this tablet and waiting to upload; retry later.", "warning");
       else alertUser(`${accepted} ${accepted === 1 ? "entry" : "entries"} confirmed by server. No saved entries left to send for this CBF.`, "success");
     } catch (error) {
       if (recoveryPaused()) {
@@ -1602,20 +1877,39 @@
         } catch (_) { /* Preserve the original saved entry if status storage fails. */ }
       }
       alertUser(`${accepted ? `${accepted} confirmed by server. ` : ""}${message} Unconfirmed entries remain saved on this tablet.`, "warning");
+      if (error.retryable) scheduleRetry();
     } finally {
       syncing = false;
       sendingIds.clear();
       refreshCounts();
       renderResults();
       renderOutbox();
+      if (currentOutbox().some((item) => !pending.some((sent) => sent.id === item.id))) setTimeout(synchronize, 0);
     }
   };
 
   const start = async () => {
+    // One editing/uploader window per origin. Stale tabs cannot overwrite a
+    // draft or race another window's receipt/queue transaction.
+    root.inert = true;
+    draftStatus("Opening protected tablet storage… Close other Field App windows if this waits.");
+    if (!navigator.locks) {
+      draftStatus("This browser cannot safely coordinate offline saves. Use an up-to-date Chrome or Edge browser; existing entries have not been changed.", true);
+      return;
+    }
+    const acquired = await new Promise((resolve) => {
+      editingRequest = navigator.locks.request("arfsa-field-editor", async (lock) => {
+        editingLease = lock;
+        resolve(true);
+        await new Promise(() => {}); // Released by the browser on page destruction.
+      }).catch(() => resolve(false));
+    });
+    if (!acquired) return;
     updateConnection();
     updateLocationStatus();
     $$('input[type="date"]', root).forEach((input) => { if (!input.value) input.value = localDate(); });
     outbox = await getAllStored("outbox");
+    photoOutbox = await getAllStored("photoOutbox");
     const lastCbf = config.assignedCbf || (await getStored("meta", metaKey("lastCbf")))?.value || (environment === "live" ? (await getStored("meta", "lastCbf"))?.value : "");
     currentCbf = lastCbf;
     const cbfSelect = $("[data-cbf-select]");
@@ -1639,12 +1933,30 @@
     renderResults();
     renderOutbox();
     storageReady = true;
-    if (navigator.onLine && fieldPackage && currentOutbox().length) setTimeout(synchronize, 900);
+    await restoreDraft("centralized");
+    await restoreDraft("followup");
+    root.inert = false;
+    if (!unfinishedForms.size) $("[data-draft-status]")?.setAttribute("hidden", "");
+    checkStorage();
+    if (navigator.onLine && fieldPackage && (currentOutbox().length || currentPhotos().length)) setTimeout(synchronize, 900);
   };
 
   $("[data-prepare]").addEventListener("click", () => prepareTablet());
-  $("[data-cancel-visit]").addEventListener("click", () => {
-    if (saving || !unfinishedForms.has($("[data-followup-form]")) || !confirm("This visit has not been saved. Cancel it and discard the answers?")) return;
+  $("[data-cancel-visit]").addEventListener("click", async () => {
+    if (saving || !unfinishedForms.has($("[data-followup-form]")) || !confirm("Cancel this visit? Its draft will be retained in the tablet archive, but will not be uploaded.")) return;
+    await saveDraft("followup");
+    if (draftError) return;
+    const draft = await getStored("drafts", draftKey("followup"));
+    const db = await dbPromise;
+    await new Promise((resolve, reject) => {
+      const tx = writeTransaction(db, ["drafts", "archive"]);
+      if (draft) tx.objectStore("archive").put({ ...draft, id: draft.submissionId || submissionId(), archiveState: "cancelled-draft", archivedAt: new Date().toISOString() });
+      tx.objectStore("drafts").delete(draftKey("followup"));
+      tx.oncomplete = resolve;
+      tx.onabort = () => reject(tx.error);
+    }).catch(() => { draftError = true; draftStatus("Could not preserve this draft. Keep this visit open.", true); });
+    if (draftError) return;
+    completedDrafts.add(activeDraftId);
     unfinishedForms.delete($("[data-followup-form]"));
     selectedFarmerId = null;
     capturedLocation = null;
@@ -1654,12 +1966,20 @@
     const status = $("[data-save-status]", $("[data-followup-form]"));
     if (status) status.hidden = true;
     leaveVisit();
+    $("[data-draft-status]")?.setAttribute("hidden", "");
   });
   $("[data-result-select]").addEventListener("change", (event) => { selectedResultId = event.target.value; renderResults(); });
   $$('[data-sync-now]').forEach((button) => button.addEventListener("click", () => synchronize()));
   $$('[data-field-tab]').forEach((button) => button.addEventListener("click", () => openPane(button.dataset.fieldTab)));
   $$('[data-open-pane]').forEach((button) => button.addEventListener("click", () => openPane(button.dataset.openPane)));
-  $("[data-ct-group]").addEventListener("change", renderCentralizedTopics);
+  $("[data-ct-group]").addEventListener("change", () => {
+    if (unfinishedForms.has($("[data-ct-form]"))) {
+      $("[data-ct-group]").value = $("[data-ct-topics]").dataset.group || "";
+      alertUser("Save the current attendance before changing groups. Your selections are preserved.", "warning");
+      return;
+    }
+    renderCentralizedTopics();
+  });
   $("[data-fu-group]").addEventListener("change", () => { selectedFarmerId = null; renderFarmerList(); });
   $("[data-fu-unvisited]").addEventListener("change", () => { selectedFarmerId = null; renderFarmerList(); });
   $("[data-fu-search]").addEventListener("input", renderFarmerList);
@@ -1685,6 +2005,7 @@
     photoPickers.forEach((picker) => { picker.inert = true; });
     buttons.forEach((button) => { button.disabled = true; button.textContent = "Saving on tablet…"; });
     $("[data-cancel-visit]").disabled = true;
+    form.inert = true;
     try {
       await save(event);
       status.hidden = true;
@@ -1698,6 +2019,7 @@
     } finally {
       saving = false;
       form.removeAttribute("aria-busy");
+      form.inert = false;
       photoPickers.forEach((picker) => { picker.inert = false; });
       $("[data-cancel-visit]").disabled = false;
       buttons.forEach((button, index) => { button.disabled = false; button.textContent = labels[index]; });
@@ -1707,12 +2029,21 @@
   $("[data-followup-form]").addEventListener("submit", saveEntry(saveFollowup));
   const markUnfinished = (event) => {
     const form = event.target.closest("[data-ct-form], [data-followup-form]");
-    if (form && !event.target.matches("[data-ct-group], [data-fu-group], [data-fu-search], [data-fu-unvisited]")) unfinishedForms.add(form);
+    if (form && !event.target.matches("[data-ct-group], [data-fu-group], [data-fu-search], [data-fu-unvisited]")) {
+      unfinishedForms.add(form);
+      saveDraft(form.matches("[data-ct-form]") ? "centralized" : "followup");
+    }
   };
   root.addEventListener("input", markUnfinished);
   root.addEventListener("change", markUnfinished);
+  root.addEventListener("photo-state-change", markUnfinished);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) { saveDraft("followup"); saveDraft("centralized"); }
+    else if (storageReady && editingLease) { checkStorage(); if (navigator.onLine && (currentOutbox().length || currentPhotos().length)) synchronize(); }
+  });
+  window.addEventListener("pagehide", () => { saveDraft("followup"); saveDraft("centralized"); });
   root.addEventListener("field-app:before-update", (event) => {
-    if (!storageReady || saving || syncing || preparing) {
+    if (!storageReady || saving || syncing || preparing || draftWritePending || draftError) {
       event.detail.reason = "Please wait for the app to finish loading, saving or synchronizing, then try the update again.";
       event.preventDefault();
     } else if (unfinishedForms.size) {
@@ -1720,7 +2051,7 @@
       event.preventDefault();
     }
   });
-  window.addEventListener("online", () => { updateConnection(); if (fieldPackage && currentOutbox().length) synchronize(); });
+  window.addEventListener("online", () => { updateConnection(); if (fieldPackage && (currentOutbox().length || currentPhotos().length)) synchronize(); });
   window.addEventListener("offline", updateConnection);
   window.addEventListener("storage", (event) => {
     if (event.key === RECOVERY_PAUSE_KEY || event.key === null) refreshCounts();

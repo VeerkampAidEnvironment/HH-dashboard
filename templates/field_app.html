@@ -29,6 +29,9 @@
   </section>
 
   <div class="field-alert" data-field-alert hidden role="status" aria-live="polite"></div>
+  <p class="field-alert field-alert-info field-draft-status" data-draft-status role="status" aria-live="polite" hidden></p>
+  <p class="field-alert field-alert-warning field-draft-status" data-other-saved hidden></p>
+  <p class="field-storage-status" data-storage-status role="status"></p>
 
   <section class="field-transfer-summary" data-transfer-summary aria-label="Saved entries and uploads" hidden>
     <div role="status" aria-live="polite" aria-atomic="true"><strong data-transfer-title>Checking saved entries…</strong><p data-transfer-detail></p></div>
@@ -160,6 +163,7 @@
 {% block scripts %}
 <script src="{{ url_for('field_app_scoring_rules', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/field-scoring.js', v=asset_version) }}" defer></script>
+<script src="{{ url_for('static', filename='js/field-transport.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/field-app.js', v=asset_version) }}" defer></script>
 <script src="{{ url_for('static', filename='js/field-updates.js', v=asset_version) }}" defer></script>
 {% endblock %}

@@ -29,6 +29,7 @@
         <label class="checkbox-label"><input type="radio" name="access_scope" value="full" checked><span><strong>Full system access</strong><small>Dashboards, beneficiary data and data entry.</small></span></label>
         <label class="checkbox-label"><input type="radio" name="access_scope" value="ae_user"><span><strong>AE field user</strong><small>AE dashboards plus the offline Field App for the assigned CBF.</small></span></label>
         <label class="checkbox-label"><input type="radio" name="access_scope" value="fh_dashboard"><span><strong>FH dashboard only</strong><small>Can only view the FH dashboard and read-only FH beneficiary records.</small></span></label>
+        <label class="checkbox-label"><input type="radio" name="access_scope" value="questionnaire_results"><span><strong>Questionnaire results only</strong><small>Aggregate questionnaire analysis without beneficiary names or individual answers.</small></span></label>
       </fieldset>
       <label>CBF assignment<select name="cbf_name"><option value="">Select a CBF for an AE field user</option>{% for cbf in cbfs %}<option value="{{ cbf }}">{{ cbf }}</option>{% endfor %}</select><small>Used only when the account is an AE field user.</small></label>
       <label class="checkbox-label"><input type="checkbox" name="is_admin" value="1"><span>Administrator — can create, reset and deactivate accounts</span></label>
@@ -42,7 +43,7 @@
       <article class="user-account-card {{ 'user-inactive' if not user.is_active }}">
         <div class="user-account-summary">
           <span class="user-avatar">{{ user.display_name[:1]|upper }}</span>
-          <div><h3>{{ user.display_name }}</h3><p>@{{ user.username }} · {{ 'FH dashboard only' if user.access_scope == 'fh_dashboard' else 'AE field user' if user.access_scope == 'ae_user' else 'Administrator' if user.is_admin else 'Full access' }}{% if user.cbf_name %} · {{ user.cbf_name }}{% endif %}</p><small>{{ 'Active' if user.is_active else 'Inactive' }}{% if user.last_login_at %} · Last login {{ user.last_login_at[:16].replace('T', ' ') }}{% else %} · Never signed in{% endif %}</small></div>
+          <div><h3>{{ user.display_name }}</h3><p>@{{ user.username }} · {{ 'FH dashboard only' if user.access_scope == 'fh_dashboard' else 'AE field user' if user.access_scope == 'ae_user' else 'Questionnaire results only' if user.access_scope == 'questionnaire_results' else 'Administrator' if user.is_admin else 'Full access' }}{% if user.cbf_name %} · {{ user.cbf_name }}{% endif %}</p><small>{{ 'Active' if user.is_active else 'Inactive' }}{% if user.last_login_at %} · Last login {{ user.last_login_at[:16].replace('T', ' ') }}{% else %} · Never signed in{% endif %}</small></div>
         </div>
         <div class="user-row-actions">
           <form method="post" action="{{ url_for('user_access', user_id=user.id) }}" class="access-update-form">
@@ -51,6 +52,7 @@
               <option value="full" {{ 'selected' if user.access_scope == 'full' }}>Full system access</option>
               <option value="ae_user" {{ 'selected' if user.access_scope == 'ae_user' }}>AE field user</option>
               <option value="fh_dashboard" {{ 'selected' if user.access_scope == 'fh_dashboard' }}>FH dashboard only</option>
+              <option value="questionnaire_results" {{ 'selected' if user.access_scope == 'questionnaire_results' }}>Questionnaire results only</option>
             </select>
             <select name="cbf_name" aria-label="CBF assignment for {{ user.display_name }}" {% if user.id == session.get('user_id') %}disabled{% endif %}>
               <option value="">No CBF assigned</option>{% for cbf in cbfs %}<option value="{{ cbf }}" {{ 'selected' if user.cbf_name == cbf }}>{{ cbf }}</option>{% endfor %}

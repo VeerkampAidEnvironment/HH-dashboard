@@ -177,7 +177,7 @@ test("a complete shell is fetched fresh, waits for consent and cleans only its o
   const app = worker();
   await app.trigger("install");
   assert.ok(app.fetched.every((request) => request.cache === "reload"));
-  assert.equal(app.stores.get("arfsa-field-shell-test-release").size, 11);
+  assert.equal(app.stores.get("arfsa-field-shell-test-release").size, 12);
   assert.equal(app.self.skipped, undefined);
   await app.trigger("message", { data: { type: "SKIP_WAITING" } });
   assert.equal(app.self.skipped, true);

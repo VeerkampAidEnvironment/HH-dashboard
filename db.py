@@ -18,11 +18,38 @@ except ModuleNotFoundError:  # Import utilities can run in the spreadsheet runti
     session = None
 
 
-DATABASE_SCHEMA_VERSION = 2
+DATABASE_SCHEMA_VERSION = 4
 
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS field_uploads (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL,
+    cbf_name TEXT NOT NULL,
+    device_id TEXT NOT NULL,
+    submission_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    total_bytes INTEGER NOT NULL,
+    total_parts INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS field_upload_parts (
+    upload_id TEXT NOT NULL REFERENCES field_uploads(id) ON DELETE CASCADE,
+    part_index INTEGER NOT NULL,
+    payload BLOB NOT NULL,
+    PRIMARY KEY(upload_id, part_index)
+);
+CREATE TABLE IF NOT EXISTS field_photo_pending (
+    event_id INTEGER NOT NULL REFERENCES field_events(id) ON DELETE CASCADE,
+    question TEXT NOT NULL,
+    slot INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    photo_hash TEXT NOT NULL,
+    stored_photo TEXT,
+    PRIMARY KEY(event_id, question, slot)
+);
 
 CREATE TABLE IF NOT EXISTS settings (
     key TEXT PRIMARY KEY,
@@ -36,7 +63,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
     is_admin INTEGER NOT NULL DEFAULT 0,
-    access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard')),
+    access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results')),
     cbf_name TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -288,10 +315,11 @@ def database_path() -> Path:
 def connect(path: str | Path | None = None) -> sqlite3.Connection:
     target = Path(path) if path else database_path()
     target.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(target)
+    connection = sqlite3.connect(target, timeout=30)
     connection.row_factory = sqlite3.Row
     connection.execute("PRAGMA foreign_keys = ON")
     connection.execute("PRAGMA journal_mode = WAL")
+    connection.execute("PRAGMA synchronous = FULL")
     return connection
 
 
@@ -344,7 +372,7 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
     user_schema = connection.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
     ).fetchone()["sql"]
-    if "ae_user" not in user_schema:
+    if "questionnaire_results" not in user_schema:
         connection.execute("ALTER TABLE users RENAME TO users_legacy")
         connection.execute(
             """CREATE TABLE users (
@@ -354,7 +382,7 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
                 password_hash TEXT NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 is_admin INTEGER NOT NULL DEFAULT 0,
-                access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard')),
+                access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results')),
                 cbf_name TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
@@ -377,6 +405,8 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
         "client_submission_id": "TEXT",
         "device_id": "TEXT",
         "client_created_at": "TEXT",
+        "client_payload_hash": "TEXT",
+        "client_wire_hash": "TEXT",
         "latitude": "REAL",
         "longitude": "REAL",
         "location_accuracy_m": "REAL",
@@ -427,7 +457,7 @@ def get_setting(connection: sqlite3.Connection, key: str, default=None):
         return row["value"]
 
 
-AUDIT_CAPTURE_EXCLUDED_TABLES = {"audit_log", "audit_undo_rows", "audit_reverts"}
+AUDIT_CAPTURE_EXCLUDED_TABLES = {"audit_log", "audit_undo_rows", "audit_reverts", "field_uploads", "field_upload_parts"}
 
 
 class AuditRevertError(ValueError):
