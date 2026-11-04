@@ -2,6 +2,7 @@
 
 import json
 import math
+import re
 from statistics import median
 
 
@@ -102,6 +103,39 @@ def beneficiary_features(connection, cbf_name=None):
             WHERE training_received=1 GROUP BY record_id
         """).fetchall()
     }
+    # Photos can be repeated in each training response for the same household
+    # visit. Keep each file once, including photos from visits without GPS.
+    photos = {}
+    photo_files = {}
+    for row in rows:
+        record_photos = photos.setdefault(row["id"], [])
+        seen_files = photo_files.setdefault(row["id"], set())
+        try:
+            answers = json.loads(row["answers"])
+        except (TypeError, ValueError):
+            continue
+        if not isinstance(answers, dict):
+            continue
+        for question in answers.values():
+            if not isinstance(question, dict) or question.get("type") != "photos":
+                continue
+            values = question.get("answer")
+            if not isinstance(values, list):
+                continue
+            for value in values:
+                if not isinstance(value, dict):
+                    continue
+                filename = value.get("file")
+                if (not isinstance(filename, str)
+                        or not re.fullmatch(r"[a-f0-9]{40}\.(?:jpg|png|webp|heic)", filename)
+                        or filename in seen_files):
+                    continue
+                seen_files.add(filename)
+                record_photos.append({
+                    "file": filename, "name": value.get("name") or "Follow-up photo",
+                    "date": row["event_date"], "event_id": row["event_id"],
+                })
+
     features = []
     seen = set()
     for row in rows:
@@ -124,6 +158,7 @@ def beneficiary_features(connection, cbf_name=None):
                 "rvo_passed": row["rvo_passed"], "project_passed": row["project_passed"],
                 "outcome": row["household_outcome"],
                 "training_count": received.get(row["id"], 0),
+                "photos": photos.get(row["id"], []),
             },
         })
     return {"type": "FeatureCollection", "features": features}

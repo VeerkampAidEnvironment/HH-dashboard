@@ -33,6 +33,7 @@ from flask import (
     render_template,
     request,
     send_from_directory,
+    send_file,
     session,
     url_for,
 )
@@ -439,6 +440,7 @@ def create_app(test_config=None):
         ("css", "app.css"), ("js", "app.js"), ("js", "momentum.js"),
         ("js", "questionnaire-analysis.js"),
         ("js", "beneficiary-map.js"),
+        ("css", "beneficiary-map.css"),
         ("js", "field-recovery-import.js"),
         ("css", "identity-review.css"), ("js", "identity-review.js"),
     )]
@@ -543,6 +545,40 @@ def create_app(test_config=None):
         if not re.fullmatch(r"[a-f0-9]{40}\.(?:jpg|png|webp|heic)", filename):
             abort(404)
         return send_from_directory(app.config["FOLLOWUP_PHOTO_FOLDER"], filename)
+
+    @app.get("/followup-photos/<filename>/thumbnail")
+    def followup_photo_thumbnail(filename):
+        if not re.fullmatch(r"[a-f0-9]{40}\.(?:jpg|png|webp|heic)", filename):
+            abort(404)
+        from PIL import Image, ImageOps, UnidentifiedImageError
+
+        original = Path(app.config["FOLLOWUP_PHOTO_FOLDER"]) / filename
+        if not original.is_file():
+            abort(404)
+        cache = original.parent / "thumbnails"
+        thumbnail = cache / f"{filename}.jpg"
+        try:
+            if not thumbnail.is_file() or thumbnail.stat().st_mtime < original.stat().st_mtime:
+                with Image.open(original) as image:
+                    image = ImageOps.exif_transpose(image)
+                    image.thumbnail((640, 480))
+                    image = image.convert("RGB")
+                    output = BytesIO()
+                    image.save(output, format="JPEG", quality=82)
+                cache.mkdir(parents=True, exist_ok=True)
+                # Atomic replacement also handles simultaneous first requests.
+                temporary = cache / f"{filename}.{secrets.token_hex(8)}.tmp"
+                try:
+                    temporary.write_bytes(output.getvalue())
+                    temporary.replace(thumbnail)
+                finally:
+                    temporary.unlink(missing_ok=True)
+        except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+            # Some browsers can open HEIC originals even when Pillow cannot.
+            abort(415, description="Preview unavailable. Open the original photo.")
+        response = send_file(thumbnail, mimetype="image/jpeg", conditional=True)
+        response.headers["Cache-Control"] = "private, max-age=86400"
+        return response
 
     @app.route("/login", methods=["GET", "POST"])
     def login():
@@ -985,6 +1021,12 @@ def create_app(test_config=None):
             abort(403)
         cbf_name = session.get("cbf_name") if session.get("access_scope") == "ae_user" else None
         collection = beneficiary_features(get_db(), cbf_name)
+        for feature in collection["features"]:
+            item = feature["properties"]
+            item["record_url"] = url_for("record_detail", record_id=item["record_id"])
+            for photo in item["photos"]:
+                photo["url"] = url_for("followup_photo", filename=photo["file"])
+                photo["thumbnail_url"] = url_for("followup_photo_thumbnail", filename=photo["file"])
         if request.args.get("format") == "geojson":
             response = jsonify(collection)
             response.headers["Cache-Control"] = "private, no-store"
@@ -1170,6 +1212,7 @@ def create_app(test_config=None):
             for filename in photo_files:
                 try:
                     (photo_folder / filename).unlink(missing_ok=True)
+                    (photo_folder / "thumbnails" / f"{filename}.jpg").unlink(missing_ok=True)
                 except OSError:
                     current_app.logger.warning("Could not remove deleted follow-up photo %s", filename)
             flash("Follow-up deleted, including its scores, next actions, answers and photos. "
@@ -1733,6 +1776,7 @@ def create_app(test_config=None):
             for filename in photo_files:
                 try:
                     (photo_folder / filename).unlink(missing_ok=True)
+                    (photo_folder / "thumbnails" / f"{filename}.jpg").unlink(missing_ok=True)
                 except OSError:
                     current_app.logger.warning("Could not remove reverted follow-up photo %s", filename)
             flash(f"Audit action #{audit_id} was fully reverted.", "success")
