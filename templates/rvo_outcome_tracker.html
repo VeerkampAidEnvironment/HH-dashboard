@@ -1,0 +1,80 @@
+{% extends "base.html" %}
+{% block title %}RVO outcome tracker - ARFSA{% endblock %}
+{% block content %}
+<header class="page-heading">
+  <div><p class="eyebrow">Questionnaire monitoring</p><h1>RVO outcome tracker</h1><p>Current questionnaire evidence against the direct and indirect outcome targets.</p></div>
+  <a class="button button-secondary" href="{{ url_for('questionnaire_analysis') }}">Explore questionnaire results</a>
+</header>
+
+<form class="filter-panel rvo-filters" method="get" aria-label="Outcome tracker filters">
+  <label>From<input type="date" name="date_from" value="{{ filters.date_from }}"></label>
+  <label>To<input type="date" name="date_to" value="{{ filters.date_to }}"></label>
+  <label>CBF<select name="cbf"><option value="">All CBFs</option>{% for item in options.cbfs %}<option value="{{ item }}" {{ 'selected' if filters.cbf == item }}>{{ item }}</option>{% endfor %}</select></label>
+  <label>Group<select name="group"><option value="">All groups</option>{% for item in options.groups %}<option value="{{ item }}" {{ 'selected' if filters.group == item }}>{{ item }}</option>{% endfor %}</select></label>
+  <div class="filter-actions"><button class="button button-primary" type="submit">Apply</button><a class="button button-ghost" href="{{ url_for('rvo_outcome_tracker') }}">Reset</a></div>
+</form>
+<p class="panel-note">{% if filters.date_from or filters.date_to or filters.cbf or filters.group %}Filtered counts are compared with the full project targets. {% endif %}Latest available evidence for each required module in the selected scope. Counts update as questionnaires are saved.</p>
+
+<section class="kpi-grid rvo-kpis" aria-label="Questionnaire coverage">
+  {% for label, value, detail in [
+    ('Outcome targets', outcomes|length, '6 direct and 7 indirect outcomes'),
+    ('Saved questionnaires', overview.visits, 'Submitted visit events in scope'),
+    ('Primary respondents', overview.respondents, 'Distinct farmers, repeat visits counted once'),
+    ('Households visited', overview.households, 'Registered household links counted once')
+  ] %}
+  <article class="kpi-card tone-teal"><div class="kpi-top"><span class="kpi-label">{{ label }}</span></div><strong>{{ '{:,}'.format(value) }}</strong><small>{{ detail }}</small></article>
+  {% endfor %}
+</section>
+
+<section class="rvo-status-overview" aria-label="Outcome target status">
+  {% for status, label, threshold in [('green', 'Target reached', '100% or more'), ('yellow', 'Close to target', '75% to below 100%'), ('red', 'Below 75% of target', 'Less than 75%'), ('unknown', 'No usable data', 'Awaiting evidence')] %}
+  <div class="rvo-status-key rvo-status-{{ status }}"><strong>{{ status_totals[status] }}</strong><div><span class="rvo-status">{{ label }}</span><small>{{ threshold }}</small></div></div>
+  {% endfor %}
+  <p>Colours show completion of the full target, not progress against a schedule. Proxy outcomes use the displayed proxy rule.</p>
+</section>
+
+<div class="rvo-evidence-note"><strong>Read proxy counts as evidence of the stated practice.</strong><p>A proxy bar shows progress on its displayed reporting rule. Consumption, healthier choices, increased intake, measured yields and radio knowledge are not established by these counts. Latest questionnaire in scope: {{ overview.latest or 'none' }}.</p></div>
+
+{% if not overview.visits %}<div class="empty-state"><h2>No saved questionnaires in this scope</h2><p>Change the filters or save follow-up questionnaires to populate the tracker. Targets remain visible below.</p></div>{% endif %}
+
+{% for kind, heading, description in [
+  ('direct', 'Direct outcomes', 'Outcome targets from the workbook. Training output targets are shown separately in each card.'),
+  ('indirect', 'Indirect outcomes', 'Current practice measures and explicitly labelled proxies from the coverage workbook.')
+] %}
+<section class="rvo-section" aria-labelledby="rvo-{{ kind }}">
+  <div class="panel-heading"><div><p class="eyebrow">RVO targets</p><h2 id="rvo-{{ kind }}">{{ heading }}</h2><p>{{ description }}</p></div></div>
+  <div class="rvo-outcome-grid">
+  {% for item in outcomes if item.kind == kind %}
+    <article class="panel rvo-card rvo-status-{{ item.status }} {{ 'rvo-card-proxy' if item.proxy }}" data-outcome="{{ item.code }}" data-outcome-status="{{ item.status }}">
+      <header class="rvo-card-heading"><span class="rvo-code">{{ item.code }}</span><span class="rvo-status">{{ 'Proxy target reached' if item.proxy and item.status == 'green' else item.status_label }}</span><span class="rvo-coverage">{{ 'Covered' if item.coverage == 'Yes' else 'Partly covered' }}</span></header>
+      <p class="rvo-measure-type">{{ 'Proxy measure' if item.proxy else 'Practice measure' }}</p>
+      <h3>{{ item.title }}</h3>
+      <p class="rvo-original-outcome">{{ item.outcome }}</p>
+      <div class="rvo-current"><strong>{{ '{:,}'.format(item.current) if item.current is not none else '—' }}</strong><span> / {{ '{:,}'.format(item.target) }} {{ item.unit }}</span></div>
+      <div class="rvo-progress-label"><strong>{{ (item.percent|string ~ '% of target') if item.percent is not none else 'No usable results yet' }}</strong><span>{{ '{:,}'.format(item.remaining) ~ ' remaining' if item.remaining is not none else 'Awaiting questionnaire evidence' }}</span></div>
+      <div class="rvo-progress {{ 'rvo-progress-empty' if item.current is none }}" role="progressbar" aria-label="{{ item.code }} {{ 'proxy ' if item.proxy }}progress toward {{ item.target }} {{ item.unit }}" aria-valuemin="0" aria-valuemax="{{ item.target }}" {% if item.current is not none %}aria-valuenow="{{ [item.current, item.target]|min }}" aria-valuetext="{{ item.current }} of {{ item.target }} {{ item.unit }}, {{ item.percent }} percent"{% else %}aria-valuetext="No usable questionnaire results"{% endif %}><span style="width: {{ item.bar_percent }}%"></span></div>
+      <div class="rvo-counts"><span><b>{{ item.assessed }}</b> assessed</span><span><b>{{ item.not_met }}</b> do not meet rule</span><span><b>{{ item.unavailable }}</b> no usable evidence</span></div>
+      {% if item.note %}<p class="rvo-limitation">{{ item.note }}</p>{% endif %}
+      <details class="rvo-details"><summary>Questions and counting rule</summary>
+        <dl><dt>Relevant questions in workbook</dt><dd>{{ item.questions }}</dd>
+        <dt>Counted when</dt><dd>{{ item.rule }}</dd>
+        {% if item.output %}<dt>Related output (separate training / activity target)</dt><dd>{{ item.output }}</dd>{% endif %}
+        <dt>Workbook assessment</dt><dd>{{ item.assessment }}{% if item.measurement %} ({{ item.measurement }}){% endif %}</dd>
+        <dt>Latest relevant evidence</dt><dd>{{ item.updated or 'None in scope' }}</dd>
+        <dt>Coverage source</dt><dd>{{ item.source_sheet }}, row {{ item.source_row }}</dd></dl>
+      </details>
+    </article>
+  {% endfor %}
+  </div>
+</section>
+{% endfor %}
+
+<details class="panel rvo-methodology"><summary>How the tracker counts results</summary>
+  <p>Source: {{ source_name }}. Includes every outcome marked Yes or Partial: 7 fully covered and 6 partly covered. Outcomes marked No have no questionnaire measure and are excluded.</p>
+  <p>Targets come from the outcome column, not the related output column. Each farmer or primary radio respondent counts once per outcome. Household counts join records with the same farmer ID and registered A0.1 household links. Records without a household link are treated as separate households; unrecorded links can overstate household counts. Household links known by the To date are used.</p>
+  <p>Only saved questionnaire assessments for active AE records are included. Shared copies of the same visit do not create extra respondents or households. Topic scores and package results use the saved server result, not a CBF action decision. Achieved means at least 50% with no critical failure. A saved failed or partial result does not count toward the target.</p>
+  <p>For each required module, the latest relevant visit within the filters replaces older evidence, including missing answers. A later unrelated module does not erase an earlier result. Rules using several modules combine their latest available evidence. A failed prerequisite is enough to rule out achievement; otherwise missing required evidence is shown as unavailable. No usable evidence is shown as a dash, not a measured zero.</p>
+  <p>Proxy thresholds are the reporting rules displayed on each card. They are not additional thresholds supplied by the coverage workbook. Progress is count divided by target; bars stop at 100%, while counts and percentages can exceed the target. Counts overlap across outcomes and must not be added together.</p>
+  <p>Status colours use the exact count before percentage rounding: green at or above 100% of target, yellow from 75% to below 100%, red below 75%, and grey when no usable results are available. These are display bands, not an assessment of progress against a project deadline.</p>
+</details>
+{% endblock %}

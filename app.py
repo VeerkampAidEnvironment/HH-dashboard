@@ -45,6 +45,8 @@ from bulk_import import BulkImportError, append_care_database, append_farmer_dat
 from beneficiary_map import beneficiary_features
 from scoring_dashboard import build_scoring_overview
 from questionnaire_analysis import build_questionnaire_analysis, read_questionnaire_filters
+from dashboard_cache import DashboardCache, cached_dashboard_data
+from rvo_outcome_tracker import build_rvo_tracker, read_tracker_filters
 from db import (
     AuditRevertError,
     close_db,
@@ -433,9 +435,17 @@ def create_app(test_config=None):
         SESSION_COOKIE_SECURE=os.getenv("ARFSA_SECURE_COOKIES", "0") == "1",
         MAX_CONTENT_LENGTH=64 * 1024 * 1024,
         FOLLOWUP_PHOTO_FOLDER=str(Path(app.instance_path) / "followup_photos"),
+        DASHBOARD_CACHE_SECONDS=float(os.getenv("ARFSA_DASHBOARD_CACHE_SECONDS", "60")),
+        DASHBOARD_CACHE_MAX_ENTRIES=16,
+        DASHBOARD_CACHE_MAX_BYTES=16 * 1024 * 1024,
     )
     if test_config:
         app.config.update(test_config)
+    app.extensions['dashboard_cache'] = DashboardCache(
+        ttl_seconds=app.config['DASHBOARD_CACHE_SECONDS'],
+        max_entries=app.config['DASHBOARD_CACHE_MAX_ENTRIES'],
+        max_bytes=app.config['DASHBOARD_CACHE_MAX_BYTES'],
+    )
     static_files = [Path(app.static_folder) / folder / filename for folder, filename in (
         ("css", "app.css"), ("js", "app.js"), ("js", "momentum.js"),
         ("js", "questionnaire-analysis.js"),
@@ -519,10 +529,10 @@ def create_app(test_config=None):
             fh_allowed = {"dashboard", "record_list", "record_detail", "logout", "fh_settings", "fh_export", "fh_report"}
             if user["access_scope"] == "fh_dashboard" and request.endpoint not in fh_allowed:
                 abort(403)
-            results_allowed = {"questionnaire_analysis", "logout"}
+            results_allowed = {"questionnaire_analysis", "rvo_outcome_tracker", "logout"}
             if user["access_scope"] == "questionnaire_results" and request.endpoint not in results_allowed:
                 abort(403)
-            ae_user_denied = {"data_entry", "bulk_upload", "users", "user_password", "user_status", "user_access", "questionnaire_analysis"}
+            ae_user_denied = {"data_entry", "bulk_upload", "users", "user_password", "user_status", "user_access", "questionnaire_analysis", "rvo_outcome_tracker"}
             if user["access_scope"] == "ae_user" and request.endpoint in ae_user_denied:
                 abort(403)
         if request.method in {"POST", "PUT", "PATCH", "DELETE"} and request.endpoint != "login":
@@ -651,18 +661,27 @@ def create_app(test_config=None):
     @app.get("/")
     @app.get("/dashboard")
     def dashboard():
-        refresh_time_sensitive_statuses(get_db())
+        connection = get_db()
+        refresh_time_sensitive_statuses(connection)
         dataset = "care" if session.get("access_scope") == "fh_dashboard" else valid_dataset(request.args.get("dataset", "combined"))
         filters = read_dashboard_filters(request.args)
         if dataset == "combined":
-            data = build_interaction_data(get_db(), filters)
+            data = cached_dashboard_data(connection, 'combined', filters,
+                                         lambda: build_interaction_data(connection, filters))
             return render_template("combined_dashboard.html", dataset=dataset, filters=filters, **data)
         if dataset == "care":
-            data = build_fh_dashboard_data(get_db(), filters)
             from fh_monitoring import build_monitoring
-            data['monitoring'] = build_monitoring(get_db(), request.args)
+            def care_data():
+                return {**build_fh_dashboard_data(connection, filters),
+                        'monitoring': build_monitoring(connection, request.args)}
+            # Monthly FH controls have their own query arguments in addition
+            # to the participant filters. Include every value in this key.
+            query = {key: tuple(request.args.getlist(key)) for key in request.args}
+            data = cached_dashboard_data(connection, 'care', query, care_data, omit=('records',))
             return render_template("fh_dashboard.html", dataset=dataset, filters=filters, **data)
-        data = build_dashboard_data(get_db(), dataset, filters)
+        data = cached_dashboard_data(connection, 'training', filters,
+                                     lambda: build_dashboard_data(connection, dataset, filters),
+                                     omit=('records', 'status_by_record'))
         return render_template("dashboard.html", dataset=dataset, filters=filters, **data)
 
     @app.get("/questionnaire-analysis")
@@ -672,6 +691,17 @@ def create_app(test_config=None):
         filters = read_questionnaire_filters(request.args)
         data = build_questionnaire_analysis(get_db(), filters)
         return render_template("questionnaire_analysis.html", filters=filters, **data)
+
+    @app.get("/rvo-outcome-tracker")
+    def rvo_outcome_tracker():
+        try:
+            filters = read_tracker_filters(request.args)
+        except ValueError as error:
+            abort(400, description=str(error))
+        connection = get_db()
+        data = cached_dashboard_data(connection, 'rvo', filters,
+                                     lambda: build_rvo_tracker(connection, filters))
+        return render_template("rvo_outcome_tracker.html", filters=filters, **data)
 
     @app.post('/fh/settings')
     def fh_settings():

@@ -1,0 +1,161 @@
+{
+  "source": "Harvesting_Health_Questionnaire_Coverage.xlsx",
+  "outcomes": [
+    {
+      "code": "D1",
+      "kind": "direct",
+      "output": "O1.1 555 households have increased knowledge and skills to set up kitchen gardens",
+      "outcome": "D1. 555 households are implementing kitchen gardens (access to healthy food)",
+      "coverage": "Yes",
+      "questions": "D2 Garden coverage; D3 Weed pressure; D4 Plant health; D6 Seed storage",
+      "measurement": "Direct",
+      "assessment": "Strong direct measurement",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 4
+    },
+    {
+      "code": "D3",
+      "kind": "direct",
+      "output": "O2.1 2,000 farmers trained in sustainable crop production",
+      "outcome": "D3. 1,200 farmers increasingly grow selected food crops in diversified agroforestry systems",
+      "coverage": "Yes",
+      "questions": "B1 Crop diversity; B7 Intercropping; B8 Trees present; B8.2 Tree arrangement",
+      "measurement": "Direct",
+      "assessment": "Strong direct measurement",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 6
+    },
+    {
+      "code": "D4",
+      "kind": "direct",
+      "output": "O2.2 2,000 farmers trained in SWC management",
+      "outcome": "D4. 1,200 farmers implement soil and water conservation measures",
+      "coverage": "Yes",
+      "questions": "B4 Erosion; B5 SWC structures; B5.1 Coverage; B5.2 Contour alignment",
+      "measurement": "Direct",
+      "assessment": "Strong direct measurement",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 7
+    },
+    {
+      "code": "D5",
+      "kind": "direct",
+      "output": "O2.3 2,000 farmers trained in poultry management",
+      "outcome": "D5. 1,200 households implement poultry practices",
+      "coverage": "Yes",
+      "questions": "F1-F5 Poultry module",
+      "measurement": "Direct",
+      "assessment": "Strong direct measurement",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 8
+    },
+    {
+      "code": "D8",
+      "kind": "direct",
+      "output": "O4.1 500 farmers trained in financial literacy",
+      "outcome": "D8. 200 farmers are able to make financial decisions on nutrition and income",
+      "coverage": "Yes",
+      "questions": "E1-E6 Financial literacy module",
+      "measurement": "Direct",
+      "assessment": "Strong direct measurement",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 12
+    },
+    {
+      "code": "Radio",
+      "kind": "direct",
+      "output": "O6.1 65 radio programmes broadcast",
+      "outcome": "4,000 listeners have increased knowledge on good nutrition",
+      "coverage": "Partial",
+      "questions": "H1-H1.3 Radio module",
+      "measurement": "Proxy",
+      "assessment": "Exposure measured; knowledge not tested",
+      "source_sheet": "Outputs & Direct Outcomes",
+      "source_row": 21
+    },
+    {
+      "code": "IO1",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO1. 555 households are consuming vegetables from kitchen gardens",
+      "coverage": "Partial",
+      "questions": "D1 Food sourcing inventory; D2-D4 Garden condition",
+      "measurement": "Proxy",
+      "assessment": "Measures production and sourcing, not actual consumption",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 4
+    },
+    {
+      "code": "IO3",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO3. 555 households are making healthier choices",
+      "coverage": "Partial",
+      "questions": "D1 Food sourcing inventory; B1 Crop diversity; E1-E6 Financial literacy",
+      "measurement": "Proxy",
+      "assessment": "Reasonable proxy but not directly measured",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 6
+    },
+    {
+      "code": "IO4",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO4. 1,200 households' intake of selected food crops from their plots has increased",
+      "coverage": "Partial",
+      "questions": "B1 Crop diversity; D1 Food sourcing inventory",
+      "measurement": "Proxy",
+      "assessment": "Measures availability, not intake",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 7
+    },
+    {
+      "code": "IO5",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO5. 1,200 households are producing more sustainably",
+      "coverage": "Yes",
+      "questions": "B1-B12 Regenerative Agriculture package",
+      "measurement": "Direct proxy",
+      "assessment": "Strong sustainability indicator",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 8
+    },
+    {
+      "code": "IO6",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO6. 1,200 households' yields are increasing",
+      "coverage": "Partial",
+      "questions": "B1-B14 regenerative practices; D7 Kitchen garden income",
+      "measurement": "Weak proxy",
+      "assessment": "Yields themselves not measured",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 9
+    },
+    {
+      "code": "IO7",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO7. 200 households improve financial management",
+      "coverage": "Yes",
+      "questions": "E1-E6 Financial literacy module",
+      "measurement": "Direct",
+      "assessment": "Strong measurement",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 10
+    },
+    {
+      "code": "IO9",
+      "kind": "indirect",
+      "output": null,
+      "outcome": "IO9. 3,000 listeners make improved household food and nutrition decisions",
+      "coverage": "Partial",
+      "questions": "H1.2 Practised something learned?; H1.3 What practised?",
+      "measurement": "Proxy",
+      "assessment": "Behaviour change measured indirectly",
+      "source_sheet": "Indirect Outcomes",
+      "source_row": 12
+    }
+  ]
+}

@@ -666,6 +666,18 @@ def all_questions_for_topics(topics: Iterable[str]) -> list[dict[str, Any]]:
     return [item for section in survey_sections_for_topics(topics) for item in section["questions"]]
 
 
+def _scoring_questions(topics: Iterable[str]):
+    """Read canonical definitions without copying editable form option lists.
+
+    Scorers only inspect these definitions. Form builders still return deep
+    copies so profile prefills and custom options cannot change the catalogue.
+    """
+    selected = set(topics)
+    for section in SURVEY_SECTIONS:
+        if section.get("always") or selected.intersection(section.get("topics", [])):
+            yield from section["questions"]
+
+
 def _answer(answers: dict[str, Any], key: str, default: Any = "") -> Any:
     value = answers.get(key, default)
     if isinstance(value, str):
@@ -1159,7 +1171,7 @@ SECTION_ITEMS = {
 
 
 def _active_question_lookup(topics: Iterable[str], answers: dict[str, Any]) -> set[str]:
-    return {item["id"] for item in all_questions_for_topics(topics) if question_is_active(item, answers)}
+    return {item["id"] for item in _scoring_questions(topics) if question_is_active(item, answers)}
 
 
 def score_single_training(topic: str, answers: dict[str, Any]) -> dict[str, Any]:
@@ -1210,6 +1222,8 @@ def collect_critical_failure_comments(answers: dict[str, Any]) -> list[dict[str,
         for rule in PACKAGE_STOP_RULES
         if rule["critical"] and _rule_trigger_order(rule, answers) is not None
     }
+    if not triggered:
+        return []
     return [
         comment for comment in collect_failure_comments(answers, TRAINING_TOPICS)
         if comment["question_id"] in triggered
@@ -1241,7 +1255,7 @@ def collect_failure_comments(
     """Return failure comments, or their full catalogue for the offline scorer."""
     topics = [topic for topic in TRAINING_TOPICS if topic in set(topics)]
     selected_topics = set(topics)
-    questions = {item["id"]: item for item in all_questions_for_topics(topics)}
+    questions = {item["id"]: item for item in _scoring_questions(topics)}
     comments: list[dict[str, Any]] = []
 
     def add(question_id: str, triggered: bool, comment: str, package_keys: Iterable[str]) -> None:

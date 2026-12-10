@@ -18,11 +18,17 @@ except ModuleNotFoundError:  # Import utilities can run in the spreadsheet runti
     session = None
 
 
-DATABASE_SCHEMA_VERSION = 4
+DATABASE_SCHEMA_VERSION = 5
 
 
 SCHEMA = """
 PRAGMA foreign_keys = ON;
+
+CREATE TABLE IF NOT EXISTS dashboard_cache_state (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    revision INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO dashboard_cache_state(id, revision) VALUES(1, 0);
 
 CREATE TABLE IF NOT EXISTS field_uploads (
     id TEXT PRIMARY KEY,
@@ -432,6 +438,21 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
         "CREATE UNIQUE INDEX IF NOT EXISTS idx_field_events_client_submission "
         "ON field_events(client_submission_id) WHERE client_submission_id IS NOT NULL"
     )
+    # Committed business changes invalidate every worker's dashboard cache.
+    # Triggers participate in the write transaction, so rollbacks do not evict
+    # valid results and external import scripts are covered as well.
+    for table in (
+        'records', 'farmers', 'topic_statuses', 'matches', 'duplicate_reviews',
+        'field_events', 'field_event_entries', 'followup_responses',
+        'followup_assessments', 'followup_package_results', 'settings', 'audit_log',
+    ):
+        for operation in ('INSERT', 'UPDATE', 'DELETE'):
+            connection.execute(
+                f'''CREATE TRIGGER IF NOT EXISTS dashboard_revision_{table}_{operation.lower()}
+                    AFTER {operation} ON {table} BEGIN
+                    UPDATE dashboard_cache_state SET revision=revision+1 WHERE id=1;
+                    END'''
+            )
     connection.execute(f"PRAGMA user_version = {DATABASE_SCHEMA_VERSION}")
     connection.commit()
     if owns_connection:
@@ -457,7 +478,7 @@ def get_setting(connection: sqlite3.Connection, key: str, default=None):
         return row["value"]
 
 
-AUDIT_CAPTURE_EXCLUDED_TABLES = {"audit_log", "audit_undo_rows", "audit_reverts", "field_uploads", "field_upload_parts"}
+AUDIT_CAPTURE_EXCLUDED_TABLES = {"audit_log", "audit_undo_rows", "audit_reverts", "field_uploads", "field_upload_parts", "dashboard_cache_state"}
 
 
 class AuditRevertError(ValueError):

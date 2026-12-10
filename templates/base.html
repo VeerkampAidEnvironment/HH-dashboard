@@ -20,10 +20,12 @@
       {% if session.get('access_scope') == 'questionnaire_results' %}
       <span class="nav-section">Analysis</span>
       <a class="{{ 'active' if request.endpoint == 'questionnaire_analysis' }}" href="{{ url_for('questionnaire_analysis') }}"><span class="nav-symbol">Q</span>Questionnaire results</a>
+      <a class="{{ 'active' if request.endpoint == 'rvo_outcome_tracker' }}" href="{{ url_for('rvo_outcome_tracker') }}"><span class="nav-symbol">R</span>RVO outcome tracker</a>
       {% else %}
       <span class="nav-section">Overview</span>
       <a class="{{ 'active' if request.endpoint == 'dashboard' }}" href="{{ url_for('dashboard', dataset='care') if session.get('access_scope') == 'fh_dashboard' else url_for('dashboard') }}"><span class="nav-symbol">D</span>Dashboard</a>
       {% if session.get('access_scope') not in ['fh_dashboard', 'ae_user'] %}<a class="{{ 'active' if request.endpoint == 'questionnaire_analysis' }}" href="{{ url_for('questionnaire_analysis') }}"><span class="nav-symbol">Q</span>Questionnaire results</a>{% endif %}
+      {% if session.get('access_scope') not in ['fh_dashboard', 'ae_user'] %}<a class="{{ 'active' if request.endpoint == 'rvo_outcome_tracker' }}" href="{{ url_for('rvo_outcome_tracker') }}"><span class="nav-symbol">R</span>RVO outcome tracker</a>{% endif %}
       <span class="nav-section">Database</span>
       {% if session.get('access_scope') == 'fh_dashboard' %}
       <a class="{{ 'active' if request.endpoint in ['record_list', 'record_detail'] }}" href="{{ url_for('record_list', dataset='care') }}"><span class="nav-symbol">B</span>Beneficiaries</a>

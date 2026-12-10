@@ -59,7 +59,8 @@ def complete_answers(topics):
             answers[item["id"]] = []
             continue
         if item["type"] == "multi":
-            answers[item["id"]] = [item["options"][0]["value"]]
+            choices = item.get('options', [])
+            answers[item["id"]] = [choices[0]['value']] if choices else []
         elif item.get("options"):
             answers[item["id"]] = item["options"][0]["value"]
         elif item["type"] == "number":
@@ -187,7 +188,7 @@ class FollowupSurveyScoringTest(unittest.TestCase):
 
     def test_single_training_critical_answers_end_the_remaining_package_questions(self):
         cases = (
-            (PIP, {"c1_map_drawn": "no"}, "c5_gap"),
+            (PIP, {"c1_map_drawn": "no"}, "c2_current_map"),
             (KITCHEN, {"d5_structures": ["none"]}, "d6_seed_storage"),
             (FINANCIAL, {"e1_budget": "complete", "e1_12_months": "yes", "e1_income_change": "decrease"}, "e2_decisions"),
             (FINANCIAL, {"e3_within_means": "no"}, "e4_invested"),
@@ -266,14 +267,15 @@ class FollowupSurveyScoringTest(unittest.TestCase):
         )
         self.assertNotIn("edit_options", questions["a8_contact"])
 
-    def test_survey_ends_with_one_optional_best_practice_photo(self):
+    def test_survey_has_one_optional_best_practice_photo_before_general_notes(self):
         for topics in ([], [SUSTAINABLE], [PIP], [KITCHEN], [FINANCIAL], [POULTRY],
                        [SUSTAINABLE, PIP, KITCHEN, FINANCIAL, POULTRY]):
             with self.subTest(topics=topics):
                 questions = [item for section in build_survey(topics)["sections"] for item in section["questions"]]
                 photos = [item for item in questions if item["type"] == "photos"]
                 self.assertEqual(len(photos), 1)
-                self.assertEqual(questions[-1], photos[0])
+                self.assertEqual([item['id'] for item in questions[-3:]],
+                                 ['i4_photos', 'i5_general_gap', 'i6_general_recommendation'])
                 self.assertEqual(photos[0]["id"], "i4_photos")
                 self.assertFalse(photos[0]["required"])
                 self.assertIn("best practice found", photos[0]["label"])
@@ -318,7 +320,9 @@ class FollowupSurveyScoringTest(unittest.TestCase):
         self.assertNotIn("i1_training_ranking", questions)
         self.assertFalse(any(item["source_id"] == "I1" for item in questions.values()))
         self.assertIn("i2_change", questions)
-        self.assertIn("i3_improve", questions)
+        self.assertNotIn('i3_improve', questions)
+        self.assertIn('i5_general_gap', questions)
+        self.assertIn('i6_general_recommendation', questions)
         answers = complete_answers([])
         self.assertIsNone(validate_answers(answers, [], training_history=[PIP, POULTRY]))
 
@@ -475,8 +479,10 @@ class FollowupSurveyScoringTest(unittest.TestCase):
         self.assertNotIn("e8_book", questions)
         self.assertNotIn("e8_1_frequency", questions)
         self.assertEqual(questions["e8_2_help"]["source_id"], "E7")
-        self.assertEqual(questions["e9_gap"]["source_id"], "E8")
-        self.assertEqual(questions["e10_advice"]["source_id"], "E9")
+        self.assertNotIn('e9_gap', questions)
+        self.assertNotIn('e10_advice', questions)
+        self.assertEqual(questions['i5_general_gap']['source_id'], 'I5')
+        self.assertEqual(questions['i6_general_recommendation']['source_id'], 'I6')
         self.assertNotIn("e12_photos", questions)
         self.assertTrue(question_is_active(questions["e8_2_help"], {"e1_budget": "complete"}))
         self.assertFalse(question_is_active(questions["e8_2_help"], {"e1_budget": "claimed"}))
