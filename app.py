@@ -526,6 +526,13 @@ def create_app(test_config=None):
             session["is_admin"] = bool(user["is_admin"])
             session["access_scope"] = user["access_scope"]
             session["cbf_name"] = user["cbf_name"] or ""
+            if user["access_scope"] == "view_only":
+                view_allowed = {"dashboard", "questionnaire_analysis", "rvo_outcome_tracker",
+                                "beneficiary_map", "record_list", "record_detail",
+                                "followup_photo", "followup_photo_thumbnail", "dashboard_pdf",
+                                "fh_export", "fh_report", "logout"}
+                if request.endpoint not in view_allowed or (request.method not in {"GET", "HEAD", "OPTIONS"} and request.endpoint != "logout"):
+                    abort(403)
             fh_allowed = {"dashboard", "record_list", "record_detail", "logout", "fh_settings", "fh_export", "fh_report"}
             if user["access_scope"] == "fh_dashboard" and request.endpoint not in fh_allowed:
                 abort(403)
@@ -1846,7 +1853,7 @@ def create_app(test_config=None):
                 now = utc_now()
                 try:
                     access_scope = request.form.get("access_scope", "full")
-                    if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results"}:
+                    if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results", "view_only"}:
                         access_scope = "full"
                     cbf_name = request.form.get("cbf_name", "").strip() if access_scope == "ae_user" else ""
                     if cbf_name not in cbfs:
@@ -1951,7 +1958,7 @@ def create_app(test_config=None):
             flash("For safety, you cannot change your own access level.", "error")
             return redirect(url_for("users"))
         access_scope = request.form.get("access_scope", "full")
-        if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results"}:
+        if access_scope not in {"full", "ae_user", "fh_dashboard", "questionnaire_results", "view_only"}:
             abort(400, "Invalid access level")
         cbfs = {row[0] for row in connection.execute(
             """SELECT DISTINCT cbf_name FROM records
@@ -1968,7 +1975,7 @@ def create_app(test_config=None):
         )
         label = {
             "full": "Full system access", "ae_user": "AE User",
-            "fh_dashboard": "FH dashboard only", "questionnaire_results": "Questionnaire results only",
+            "fh_dashboard": "FH dashboard only", "questionnaire_results": "Questionnaire results only", "view_only": "View only",
         }[access_scope]
         log_audit(connection, session["username"], "change_access", "user", user_id,
                   f"Changed access for {user['username']} to {label}",

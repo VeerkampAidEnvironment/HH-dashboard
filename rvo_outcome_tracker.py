@@ -190,7 +190,7 @@ def _load_visits(connection):
             'record_id': row['record_id'], 'rvo_passed': row['rvo_passed'],
             'date': row['event_date'], 'cbf': row['cbf_name'],
             'group': records[row['record_id']]['group_name'],
-            'answers': {}, 'trainings': {}, 'packages': {},
+            'answers': {}, 'trainings': {}, 'packages': {}, 'financial_members': {},
         })
         try:
             payload = json.loads(row['answers'] or '{}')
@@ -207,6 +207,17 @@ def _load_visits(connection):
     ):
         if row['event_id'] in visits:
             visits[row['event_id']]['trainings'][row['topic']] = {
+                'status': row['result_status'], 'critical': row['critical_failed'],
+            }
+    for row in connection.execute(
+        """SELECT a.event_id, fee.record_id, fr.result_status, fr.critical_failed
+           FROM followup_assessments a
+           JOIN field_event_entries fee ON fee.event_id=a.event_id
+           JOIN followup_responses fr ON fr.event_entry_id=fee.id
+           WHERE fr.topic=?""", (FINANCIAL,)
+    ):
+        if row['event_id'] in visits and row['record_id'] in records:
+            visits[row['event_id']]['financial_members'][row['record_id']] = {
                 'status': row['result_status'], 'critical': row['critical_failed'],
             }
     for row in connection.execute(
@@ -265,6 +276,20 @@ def build_rvo_tracker(connection, filters: dict[str, str]) -> dict[str, Any]:
                 evidence[unit][key][signal] = (value, visit['date'])
             evidence[unit][key]  # Retain visitors with no usable evidence.
 
+    # Shared follow-ups are saved separately for each eligible household member.
+    member_financial = {}
+    for visit in visits:
+        for record_id, result in visit['financial_members'].items():
+            member_financial[records[record_id]['farmer_id']] = (
+                result['status'] == 'Achieved' and not result['critical']
+                if result['status'] in VALID_STATUSES else None
+            )
+    achieved_members = defaultdict(int)
+    for farmer, achieved in member_financial.items():
+        if achieved is True:
+            achieved_members[household(farmer)] += 1
+    both_members = sum(count >= 2 for count in achieved_members.values())
+
     outcomes = []
     sources = {item['code']: item for item in COVERAGE['outcomes']}
     for rule in RULES:
@@ -290,7 +315,8 @@ def build_rvo_tracker(connection, filters: dict[str, str]) -> dict[str, Any]:
                          'not_met': failed, 'unavailable': missing,
                          'percent': percent, 'bar_percent': min(percent or 0, 100),
                          'remaining': max(target - passed, 0) if assessed else None,
-                         'updated': max(dates) if dates else None})
+                         'updated': max(dates) if dates else None,
+                         'both_members': both_members if code == 'IO7' and assessed else None})
     return {
         'outcomes': outcomes, 'source_name': COVERAGE['source'],
         'status_totals': {status: sum(item['status'] == status for item in outcomes)

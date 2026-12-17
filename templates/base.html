@@ -34,10 +34,10 @@
       {% else %}
       <a class="{{ 'active' if request.endpoint in ['record_list', 'record_detail', 'record_new', 'record_edit'] }}" href="{{ url_for('record_list') }}"><span class="nav-symbol">B</span>Beneficiaries</a>
       <a class="{{ 'active' if request.endpoint == 'beneficiary_map' }}" href="{{ url_for('beneficiary_map') }}"><span class="nav-symbol">M</span>Map</a>
-      <a class="{{ 'active' if request.endpoint in ['cbf_list', 'cbf_detail'] }}" href="{{ url_for('cbf_list') }}"><span class="nav-symbol">C</span>CBFs</a>
-      <a class="{{ 'active' if request.endpoint == 'matches' }}" href="{{ url_for('matches') }}"><span class="nav-symbol">ID</span>Identity review</a>
+      {% if session.get('access_scope') != 'view_only' %}<a class="{{ 'active' if request.endpoint in ['cbf_list', 'cbf_detail'] }}" href="{{ url_for('cbf_list') }}"><span class="nav-symbol">C</span>CBFs</a>
+      <a class="{{ 'active' if request.endpoint == 'matches' }}" href="{{ url_for('matches') }}"><span class="nav-symbol">ID</span>Identity review</a>{% endif %}
       {% endif %}
-      <span class="nav-section">Administration</span>
+      {% if session.get('access_scope') != 'view_only' %}<span class="nav-section">Administration</span>
       {% if session.get('access_scope') == 'fh_dashboard' %}
       <span class="nav-disabled" aria-disabled="true"><span class="nav-symbol">+</span>Data entry</span>
       <span class="nav-disabled" aria-disabled="true"><span class="nav-symbol">A</span>Audit log</span>
@@ -61,10 +61,11 @@
       {% endif %}
       {% endif %}
       {% endif %}
+      {% endif %}
     </nav>
     <form class="sidebar-signout" method="post" action="{{ url_for('logout') }}">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <div class="signed-in-user"><span>{{ (session.get('display_name') or session.get('username') or 'A')[:1]|upper }}</span><div><strong>{{ session.get('display_name') or session.get('username') or 'Admin' }}</strong><small>{{ 'FH dashboard only' if session.get('access_scope') == 'fh_dashboard' else 'AE field user' if session.get('access_scope') == 'ae_user' else 'Questionnaire results only' if session.get('access_scope') == 'questionnaire_results' else 'Administrator' if session.get('is_admin') else 'Full access' }}</small></div></div>
+      <div class="signed-in-user"><span>{{ (session.get('display_name') or session.get('username') or 'A')[:1]|upper }}</span><div><strong>{{ session.get('display_name') or session.get('username') or 'Admin' }}</strong><small>{{ 'FH dashboard only' if session.get('access_scope') == 'fh_dashboard' else 'AE field user' if session.get('access_scope') == 'ae_user' else 'Questionnaire results only' if session.get('access_scope') == 'questionnaire_results' else 'View only' if session.get('access_scope') == 'view_only' else 'Administrator' if session.get('is_admin') else 'Full access' }}</small></div></div>
       <button class="button button-ghost button-small" type="submit">Sign out</button>
     </form>
   </header>

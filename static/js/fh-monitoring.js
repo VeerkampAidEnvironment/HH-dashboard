@@ -15,8 +15,10 @@
     ['critical','good','excellent'].forEach(key => { document.querySelector('#fh-rule-' + key).value = rule[key] ?? ''; });
     document.querySelector('#fh-rule-direction').value = rule.direction || (['sam','mam','plw_sam','plw_mam','sam_male','sam_female','mam_male','mam_female'].includes(selector.value) ? 'lower' : 'higher');
   };
-  selector.addEventListener('change', updateRule); updateRule();
-  basis.addEventListener('change', updateRule);
+  if (selector && basis) {
+    selector.addEventListener('change', updateRule); updateRule();
+    basis.addEventListener('change', updateRule);
+  }
   const data = JSON.parse(document.querySelector('#fh-trend-data').textContent);
   const svg = document.querySelector('#fh-trend-chart');
   const add = (name, attributes, text) => {

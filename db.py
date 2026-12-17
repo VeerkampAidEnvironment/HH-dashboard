@@ -18,7 +18,7 @@ except ModuleNotFoundError:  # Import utilities can run in the spreadsheet runti
     session = None
 
 
-DATABASE_SCHEMA_VERSION = 5
+DATABASE_SCHEMA_VERSION = 6
 
 
 SCHEMA = """
@@ -69,7 +69,7 @@ CREATE TABLE IF NOT EXISTS users (
     password_hash TEXT NOT NULL,
     is_active INTEGER NOT NULL DEFAULT 1,
     is_admin INTEGER NOT NULL DEFAULT 0,
-    access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results')),
+    access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results', 'view_only')),
     cbf_name TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -378,7 +378,7 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
     user_schema = connection.execute(
         "SELECT sql FROM sqlite_master WHERE type='table' AND name='users'"
     ).fetchone()["sql"]
-    if "questionnaire_results" not in user_schema:
+    if "view_only" not in user_schema:
         connection.execute("ALTER TABLE users RENAME TO users_legacy")
         connection.execute(
             """CREATE TABLE users (
@@ -388,7 +388,7 @@ def init_db(connection: sqlite3.Connection | None = None) -> None:
                 password_hash TEXT NOT NULL,
                 is_active INTEGER NOT NULL DEFAULT 1,
                 is_admin INTEGER NOT NULL DEFAULT 0,
-                access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results')),
+                access_scope TEXT NOT NULL DEFAULT 'full' CHECK(access_scope IN ('full', 'ae_user', 'fh_dashboard', 'questionnaire_results', 'view_only')),
                 cbf_name TEXT,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
